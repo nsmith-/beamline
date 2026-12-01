@@ -233,11 +233,13 @@ def _combined_sdf(
     applies not only to the state but also to field/material parameters (e.g.
     a rotation angle phi inside a TransformMaterialVolume) that may carry
     forward-mode tangents when differentiating w.r.t. scene geometry.
+
+    fix: Not detached, so that a step ended at a boundary moves with it under autodiff.
     """
-    ray = lax.stop_gradient(state).ray()
+    ray = state.ray()
     return jax.lax.min(
-        lax.stop_gradient(field).signed_time_to_boundary(ray),
-        lax.stop_gradient(material).signed_time_to_boundary(ray),
+        field.signed_time_to_boundary(ray),
+        material.signed_time_to_boundary(ray),
     )
 
 
@@ -323,7 +325,7 @@ def stochastic_solve[T: ParticleState](
         term, t0, t1, start_ode, initial_step, ode_args(start), solver.func, error_order
     )
     # Step-size control is a discretization choice, not physics (see below).
-    tnext0 = lax.stop_gradient(jnp.minimum(tnext0, t1))
+    tnext0 = jnp.minimum(tnext0, t1)
     controller_state = lax.stop_gradient(controller_state)
     solver_state = solver.init(term, t0, tnext0, start_ode, ode_args(start))
 
@@ -375,8 +377,8 @@ def stochastic_solve[T: ParticleState](
         )
         # Step-size control is a discretization choice, not physics: don't let
         # gradients flow through the controller's timing decisions.
-        tprev_next = lax.stop_gradient(jnp.minimum(tprev_next, bound))
-        tnext_next = lax.stop_gradient(tnext_next)
+        # Except where a step is ended by a boundary: the controller detaches the rest.
+        tprev_next = jnp.minimum(tprev_next, bound)
         controller_state = lax.stop_gradient(controller_state)
 
         def keep(a, b):
