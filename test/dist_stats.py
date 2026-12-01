@@ -10,7 +10,12 @@ from __future__ import annotations
 
 import numpy as np
 from scipy.optimize import curve_fit
+from scipy.stats import median_abs_deviation
 
+
+def robust_sigma(samples) -> float:
+    """Gaussian-equivalent width, 1.4826 * MAD (median-centred)"""
+    return float(median_abs_deviation(samples, scale="normal"))
 
 def _gaussian(x, amp, mu, sigma):
     return amp * np.exp(-0.5 * ((x - mu) / sigma) ** 2)

@@ -73,12 +73,14 @@ import typing
 from enum import IntEnum
 
 import hepunits as u
+import jax
 import jax.numpy as jnp
 import jax.random as jr
+import numpy as np
 from jax import Array
 
 from beamline.jax.absorber.material import InteractionParams
-from beamline.jax.types import SFloat
+from beamline.jax.types import SFloat, SInt
 from beamline.units import ELECTRON_MASS
 
 
@@ -127,10 +129,17 @@ GAUSSIAN_THRESHOLD: float = 10.0
 """Above this d/(beta^2 X0) the tail is negligible"""
 
 
-SCREENINGS: tuple[str, ...] = ("jackson", "moliere")
-DEFAULT_SCREENING: str = "moliere"
+Screening = typing.Literal["jackson", "moliere"]
+"""Single-scatter screening angle model (see ``mixture_parameters``)"""
+SCREENINGS: tuple[Screening, ...] = typing.get_args(Screening)
+DEFAULT_SCREENING: Screening = "moliere"
 FINE_STRUCTURE: float = 1.0 / 137.035999
 
+_SEMI_VAR_COEFFS = np.array([5.783e-4, 3.803e-2, 1.827e-1])
+_SEMI_A_COEFFS = np.array([-4.590e-5, 1.330e-3, -1.355e-2, 9.828e-2, 2.822e-1])
+_GMIX_VAR1_COEFFS = np.array([-0.001825, 0.03314, 0.8510])
+_GMIX_EPS_LOW_COEFFS = np.array([0.00069, 0.0077, 0.05283])
+_GMIX_EPS_HIGH_COEFFS = np.array([-0.00653, 0.1151, -0.01517])
 
 class Regime(IntEnum):
     """Which mixture model a segment uses (see module docstring)"""
@@ -149,8 +158,8 @@ class MixtureParams(typing.NamedTuple):
     values of the papers are ``width / sigma_total``.
     """
 
-    regime: Array
-    """``Regime`` selected for this segment (int)"""
+    regime: SInt
+    """``Regime`` selected for this segment"""
     sigma_total: SFloat
     """Total projected RMS angle sigma_T [rad]"""
     mean_scatters: SFloat
@@ -195,8 +204,8 @@ def _scatters_per_radiation_length(Z: SFloat, beta: SFloat, charge: SFloat) -> S
 def _semi_gaussian_shape(N: SFloat, Z: SFloat, rho: SFloat):
     """Standard-measure (eps, sigma^2, a, b) of the semi-Gaussian"""
     n = Z**0.1 * jnp.log(N)
-    var = 1.827e-1 + 3.803e-2 * n + 5.783e-4 * n**2
-    a = 2.822e-1 + 9.828e-2 * n - 1.355e-2 * n**2 + 1.330e-3 * n**3 - 4.590e-5 * n**4
+    var = jnp.polyval(_SEMI_VAR_COEFFS, n)
+    a = jnp.polyval(_SEMI_A_COEFFS, n)
     b = rho / jnp.sqrt(N * (jnp.log(rho) - 0.5))
     tail_var = a**2 * (jnp.log(b / a) - 0.5)
     eps = (1.0 - var) / (tail_var - var)
@@ -207,12 +216,12 @@ def _gaussian_mixture_shape_xs(d_red_s: SFloat, Z: SFloat):
     """Standard-measure (eps, sigma1^2, sigma2^2) of the Gaussian mixture with the
     fits in terms of d' = d/(beta^2 X_s) ([FR] Eqs. 64-65)"""
     L1 = jnp.log(d_red_s)
-    var1 = 0.8510 + 0.03314 * L1 - 0.001825 * L1**2
+    var1 = jnp.polyval(_GMIX_VAR1_COEFFS, L1)
     L2 = jnp.log(Z ** (2.0 / 3.0) * d_red_s)
     eps = jnp.where(
         L2 < 0.5,
-        0.05283 + 0.0077 * L2 + 0.00069 * L2**2,
-        -0.01517 + 0.1151 * L2 - 0.00653 * L2**2,
+        jnp.polyval(_GMIX_EPS_LOW_COEFFS, L2),
+        jnp.polyval(_GMIX_EPS_HIGH_COEFFS, L2),
     )
     var2 = (1.0 - (1.0 - eps) * var1) / eps
     return eps, var1, var2
@@ -220,7 +229,7 @@ def _gaussian_mixture_shape_xs(d_red_s: SFloat, Z: SFloat):
 
 def mixture_parameters(
     params: InteractionParams,
-    screening: str = DEFAULT_SCREENING,
+    screening: Screening = DEFAULT_SCREENING,
 ) -> MixtureParams:
     """Derive the regime and all mixture parameters for one segment
 
@@ -291,7 +300,7 @@ def mixture_parameters(
                 d_red <= GAUSSIAN_THRESHOLD, Regime.GAUSSIAN_MIXTURE, Regime.GAUSSIAN
             ),
         ),
-    )
+    ).astype(jnp.int32)
     return MixtureParams(
         regime=regime,
         sigma_total=sigma_total,
@@ -354,10 +363,9 @@ def _few_scatter_draw(
     the events with depth < 1 are kept.
     """
     ke, ku, kphi = jr.split(key, 3)
-    depth = jnp.cumsum(jr.exponential(ke, (FEW_SCATTER_MAX,))) / jnp.maximum(
-        mean, 1e-300
-    )
-    active = depth < 1.0
+    arrival = jnp.cumsum(jr.exponential(ke, (FEW_SCATTER_MAX,)))
+    active = arrival < mean
+    depth = jnp.where(active, arrival / jnp.where(active, mean, 1.0), 1.0)
     theta = _single_scatter_angle(jr.uniform(ku, (FEW_SCATTER_MAX,)), a, rho)
     phi = jr.uniform(kphi, (FEW_SCATTER_MAX,), maxval=2.0 * jnp.pi)
     ux = jnp.where(active, theta * jnp.cos(phi), 0.0)
@@ -380,7 +388,7 @@ def _add_electrons(draw: _Draw, key: Array, mp: MixtureParams, x: SFloat) -> _Dr
 def mixture_scattering_sampler(
     params: InteractionParams,
     key: Array,
-    screening: str = DEFAULT_SCREENING,
+    screening: Screening = DEFAULT_SCREENING,
 ) -> tuple[SFloat, SFloat, SFloat, SFloat]:
     """Fruhwirth mixture-model scattering with automatic regime selection
 
@@ -396,6 +404,7 @@ def mixture_scattering_sampler(
     pick = jr.uniform(k_pick)
 
     few = _few_scatter_draw(k_few, mp.mean_scatters, mp.few_a, mp.rho, x)
+
     semi = _select(
         pick < mp.semi_eps,
         _single_scatter_draw(k_semi_tail, mp.semi_a, mp.semi_b / mp.semi_a, x),
@@ -408,8 +417,15 @@ def mixture_scattering_sampler(
     )
     gauss = _gaussian_draw(k_gauss, mp.sigma_total, x)
 
-    out = gauss
-    out = _select(mp.regime == Regime.GAUSSIAN_MIXTURE, gmix, out)
-    out = _select(mp.regime == Regime.SEMI_GAUSSIAN, semi, out)
-    out = _select(mp.regime == Regime.FEW, few, out)
+    by_regime = {
+        Regime.FEW: few,
+        Regime.SEMI_GAUSSIAN: semi,
+        Regime.GAUSSIAN_MIXTURE: gmix,
+        Regime.GAUSSIAN: gauss,
+    }
+    cases = [by_regime[r] for r in sorted(Regime)]
+    out = tuple(
+        jax.lax.select_n(mp.regime, *components)
+        for components in zip(*cases, strict=True)
+    )
     return _add_electrons(out, key, mp, x)

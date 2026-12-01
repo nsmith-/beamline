@@ -226,6 +226,15 @@ class StochasticKick(eqx.Module):
             state = self.scattering(state, params, k_scat)
         return state
 
+def _detach[T](tree: T) -> T:
+    """``lax.stop_gradient`` on the array leaves only
+
+    ``lax.stop_gradient`` on a whole module would also turn Python-scalar fields
+    (e.g. an ``AbsorberCylinder`` radius) into rank-0 arrays, which
+    ``eqx.filter_vmap`` then treats as batched (see ``StackedMaterialVolume``).
+    """
+    arrays, static = eqx.partition(tree, eqx.is_array)
+    return eqx.combine(lax.stop_gradient(arrays), static)
 
 def _combined_sdf(
     field: EMTensorField, material: MaterialVolume, state: ParticleState
@@ -240,10 +249,10 @@ def _combined_sdf(
     a rotation angle phi inside a TransformMaterialVolume) that may carry
     forward-mode tangents when differentiating w.r.t. scene geometry.
     """
-    ray = lax.stop_gradient(state).ray()
+    ray = _detach(state).ray()
     return jax.lax.min(
-        lax.stop_gradient(field).signed_time_to_boundary(ray),
-        lax.stop_gradient(material).signed_time_to_boundary(ray),
+        _detach(field).signed_time_to_boundary(ray),
+        _detach(material).signed_time_to_boundary(ray),
     )
 
 

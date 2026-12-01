@@ -4,6 +4,7 @@ Table 5 of the cooling code benchmarking note.
 """
 
 import cooling_common as cc
+import equinox as eqx
 import hepunits as u
 import jax
 import jax.numpy as jnp
@@ -14,7 +15,7 @@ import pytest
 from beamline.jax.absorber.material import MATERIALS
 from beamline.jax.absorber.volume import (
     AbsorberCylinder,
-    SumMaterialVolume,
+    StackedMaterialVolume,
     TransformMaterialVolume,
 )
 from beamline.jax.coordinates import Transform
@@ -42,21 +43,20 @@ def test_benchmark_4_cooling_cell_absorber(artifacts_dir):
     mass = float(cc.reference_muon().mass) / u.MeV
 
     # An absorber at each end
-    absorbers = SumMaterialVolume(
-        components=[
-            TransformMaterialVolume(
-                transform=Transform.make_translation(z=zc),
-                material=AbsorberCylinder(
-                    material=MATERIALS["lithium_hydride_LiH"],
-                    radius=cc.APERTURE,
-                    length=cc.ABSORBER_HALF,
-                ),
-            )
-            for zc in (
-                cc.ABSORBER_HALF / 2,
-                cc.CELL_LENGTH - cc.ABSORBER_HALF / 2,
-            )
-        ]
+    def place(zc):
+        return TransformMaterialVolume(
+            transform=Transform.make_translation(z=zc),
+            material=AbsorberCylinder(
+                material=MATERIALS["lithium_hydride_LiH"],
+                radius=cc.APERTURE,
+                length=cc.ABSORBER_HALF,
+            ),
+        )
+
+    absorbers = StackedMaterialVolume(
+        volumes=eqx.filter_vmap(place)(
+            jnp.array([cc.ABSORBER_HALF / 2, cc.CELL_LENGTH - cc.ABSORBER_HALF / 2])
+        )
     )
 
     beam = cc.make_beam(

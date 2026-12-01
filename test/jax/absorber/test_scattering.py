@@ -16,8 +16,10 @@ dominated by events too rare to be drawn), so shape comparisons use tail
 fractions P(|theta_x| > k sigma_T) and a MAD-based width instead.
 """
 
+import equinox as eqx
 import hepunits as u
 import jax
+import dist_stats as ds
 import jax.numpy as jnp
 import jax.random as jr
 import numpy as np
@@ -34,6 +36,7 @@ from beamline.jax.absorber.scattering import (
 from beamline.jax.absorber.straggling import landau_energy_loss_sampler
 from beamline.jax.absorber.volume import (
     AbsorberCylinder,
+    StackedMaterialVolume,
     SumMaterialVolume,
     TransformMaterialVolume,
 )
@@ -94,10 +97,6 @@ def single_scatter_sum(params, n: int, seed: int = SEED, chunk: int = 20_000):
 def tail_fractions(theta_over_sigma: np.ndarray) -> np.ndarray:
     a = np.abs(theta_over_sigma)
     return np.array([np.mean(a > k) for k in TAIL_KS])
-
-
-def robust_sigma(a: np.ndarray) -> float:
-    return float(1.4826 * np.median(np.abs(a - np.median(a))))
 
 
 # --- parameterization --------------------------------------------------------
@@ -181,7 +180,7 @@ def test_matches_single_scatter_sum(material, thickness):
     assert hl[TAIL_KS.index(3.0)] < 0.05 * ref[TAIL_KS.index(3.0)]
 
 
-def test_convolution_property():
+def test_convolution_property(artifacts_dir):
     """Slicing an absorber leaves the auto-selected mixture distribution unchanged
 
     35 cm LH2 at 164.9 MeV/c (benchmark 3.1 step scan): one slab vs 100 slices.
@@ -200,7 +199,22 @@ def test_convolution_property():
         return jax.vmap(lambda k: mixture_scattering_sampler(part, k)[0])(keys).sum()
 
     many = np.asarray(sliced(jr.split(jr.key(SEED + 1), n_events))) / sT
-    assert robust_sigma(many) == pytest.approx(robust_sigma(one), rel=0.02)
+    edges = np.linspace(-15, 15, 241)
+    mid = 0.5 * (edges[1:] + edges[:-1])
+    h_one = np.histogram(one, bins=edges, density=True)[0]
+    h_many = np.histogram(many, bins=edges, density=True)[0]
+    fig, (ax, axr) = plt.subplots(2, 1, sharex=True, height_ratios=(3, 1))
+    ax.step(mid, h_one, where="mid", label="1 slab")
+    ax.step(mid, h_many, where="mid", label=f"{n_slices} slices")
+    ax.set(yscale="log", ylabel="density", title="349.6 mm LH$_2$, 164.9 MeV/c")
+    ax.legend()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        axr.step(mid, h_many / h_one, where="mid")
+    axr.axhline(1.0, color="k", lw=0.8)
+    axr.set(xlabel=r"$\theta_x / \sigma_T$", ylabel="ratio", ylim=(0.5, 1.5))
+    fig.savefig(artifacts_dir / "convolution_property.png", dpi=130)
+    plt.close(fig)
+    assert ds.robust_sigma(many) == pytest.approx(ds.robust_sigma(one), rel=0.02)
     ratio = tail_fractions(many)[1:4] / tail_fractions(one)[1:4]  # k = 2, 3, 5
     assert np.all((ratio > 0.75) & (ratio < 1.35)), ratio
 
@@ -215,7 +229,7 @@ def test_planes_uncorrelated_but_dependent():
     s = draw(mixture_scattering_sampler, params, 200_000)
     tx, ty = s[:, 0], s[:, 1]
     assert abs(np.corrcoef(tx, ty)[0, 1]) < 0.01
-    big = np.abs(tx) > 3 * robust_sigma(tx)
+    big = np.abs(tx) > 3 * ds.robust_sigma(tx)
     assert np.mean(np.abs(ty[big])) > 2.0 * np.mean(np.abs(ty[~big]))
 
 
@@ -387,6 +401,10 @@ def test_sum_material_volume_exit_segment():
     de_sum = _two_absorber_run(summed)
     assert np.all(np.isfinite(de_sum))
     assert np.mean(de_sum) == pytest.approx(np.mean(de_single), rel=1e-6)
+    stacked = StackedMaterialVolume(
+        volumes=eqx.filter_vmap(cylinder)(jnp.array([2.5, 500.0]) * u.mm)
+    )
+    np.testing.assert_allclose(_two_absorber_run(stacked), de_sum, rtol=1e-9)
 
 
 # --- artifact ----------------------------------------------------------------

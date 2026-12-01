@@ -11,6 +11,7 @@ import math
 from dataclasses import dataclass
 from typing import Protocol
 
+import equinox as eqx
 import hepunits as u
 import jax
 import jax.numpy as jnp
@@ -55,8 +56,7 @@ class DensityCorrection:
         )
 
 
-@dataclass(frozen=True)
-class InteractionParams:
+class InteractionParams(eqx.Module):
     """Parameters of a particle's stochastic interaction with material
 
     Energy straggling (PDG 34.2.9) and multiple Coulomb scattering (PDG 34.3)
@@ -104,7 +104,8 @@ class InteractionParams:
     charge: SFloat
     """Incident particle charge [e]"""
     Z: SFloat
-    """(Average) nuclear charge of the material"""
+    """Mean atomic number of the material, averaged over atoms
+    (``Material.mean_Z``; equal to Z for an element)"""
     scattering_length_ratio: SFloat
     """h = X_s / X0, the nuclear scattering length over the radiation length
     ([FR] Eqs. 36-37). The nuclear-only multiple-scattering variance is
@@ -182,14 +183,8 @@ class Element:
 class Material:
     """A material that particles may pass through"""
 
-    # TODO: abstract and have atomic / compound materials, with the latter being made up of the former
-
     name: str
     """Display name"""
-    Z: int
-    """Atomic number"""
-    mass: float
-    """Atomic mass [MeV/c^2/mol]"""
     density: float
     """"Material density [MeV/c^2/mm^3]"""
     mean_excitation: float
@@ -198,26 +193,15 @@ class Material:
     """Plasma energy [MeV]"""
     radiation_length: float
     """Radiation Length [MeV/c^2/mm^2]"""
-    is_atomic: bool
-    """True if this is an atomic element (rather than a compound)"""
     density_correction: DensityCorrection
-    composition: tuple[Element, ...] | None = None
-    """Elements by mass fraction. Required for compounds; atomic materials
-    default to a single element (Z, mass)."""
-
-    def elements(self) -> tuple[Element, ...]:
-        """The composition, defaulting to a single element for atomic materials"""
-        if self.composition is not None:
-            return self.composition
-        if not self.is_atomic:
-            msg = f"compound material {self.name!r} needs a composition"
-            raise ValueError(msg)
-        return (Element(Z=self.Z, A=self.mass, mass_fraction=1.0),)
+    composition: tuple[Element, ...]
+    """Elements by mass fraction (a single element with fraction 1 for an
+    atomic material)"""
 
     @property
     def scattering_length(self) -> float:
         """Nuclear scattering length X_s [MeV/c^2/mm^2], 1/X_s = sum w_i/X_s,i"""
-        return 1.0 / sum(e.mass_fraction / e.scattering_length for e in self.elements())
+        return 1.0 / sum(e.mass_fraction / e.scattering_length for e in self.composition)
 
     @property
     def scattering_length_ratio(self) -> float:
@@ -227,10 +211,35 @@ class Material:
     @property
     def electron_ratio(self) -> float:
         """sum_i n_i Z_i / sum_i n_i Z_i^2 with n_i ~ w_i / A_i (1/Z for an element)"""
-        els = self.elements()
+        els = self.composition
         nz = sum(e.mass_fraction / e.A * e.Z for e in els)
         nz2 = sum(e.mass_fraction / e.A * e.Z**2 for e in els)
         return nz / nz2
+
+    def __post_init__(self):
+        total = sum(e.mass_fraction for e in self.composition)
+        if not math.isclose(total, 1.0, rel_tol=1e-3):
+            msg = f"mass fractions of {self.name!r} sum to {total}, not 1"
+            raise ValueError(msg)
+
+    @property
+    def z_over_a(self) -> float:
+        """<Z/A> = sum_i w_i Z_i / A_i [mol/(MeV/c^2)], as in the PDG tables"""
+        return sum(e.mass_fraction * e.Z / e.A for e in self.composition)
+
+    @property
+    def mass(self) -> float:
+        """Mean atomic mass per atom [MeV/c^2/mol], 1 / sum_i (w_i / A_i)"""
+        return 1.0 / sum(e.mass_fraction / e.A for e in self.composition)
+
+    @property
+    def mean_Z(self) -> float:
+        """Atomic number averaged over atoms, sum n_i Z_i / sum n_i = <Z/A> * mass"""
+        return self.z_over_a * self.mass
+
+    def _dedx_prefactor(self, charge: SFloat) -> SFloat:
+        """K <Z/A> z^2 rho [MeV/mm], the common prefactor of <dE/dx> and xi"""
+        return DEDX_CONSTANT * self.z_over_a * charge**2 * self.density
 
     @staticmethod
     def _wmax(beta: SFloat, gamma: SFloat, mass: SFloat) -> SFloat:
@@ -249,7 +258,7 @@ class Material:
     ) -> SFloat:
         """Bethe-Bloch mean stopping power <-dE/dx> [MeV/mm] (PDG 34.5)"""
         Wmax = self._wmax(beta, gamma, mass)
-        prefactor = DEDX_CONSTANT * (self.Z / self.mass) * charge**2 * self.density
+        prefactor = self._dedx_prefactor(charge)
         return (
             0.5
             * prefactor
@@ -333,17 +342,28 @@ class Material:
         self,
         particle: IncidentParticle,
         thickness: SFloat,
-        reference_thickness: SFloat | None = None,
     ) -> InteractionParams:
-        """Compute interaction parameters for a given particle and thickness"""
+        """Compute interaction parameters for a given particle and thickness.
+
+        Args:
+            particle: The incident particle
+            thickness: Path length through the material in this segment [mm]
+            reference_thickness: Total path length through the material of the
+                traversal this segment belongs to [mm]; defaults to ``thickness``.
+                Only used for the Highland ``theta0``: the logarithmic term of
+                PDG Eq. 34.16 makes Highland non-additive, so N segments each
+                evaluated with their own thickness add in quadrature to less than
+                one application over the whole thickness. Instead theta0 is
+                evaluated at ``reference_thickness`` and scaled by
+                ``sqrt(thickness / reference_thickness)``, so the segments
+                reproduce Highland for the full traversal regardless of how it
+                is subdivided. Energy loss and the mixture scattering model are
+                additive in thickness and do not use it.
+        """
 
         beta, gamma = particle.beta(), particle.gamma()
         Wmax = self._wmax(beta, gamma, particle.mass)
-
-        prefactor = (
-            DEDX_CONSTANT * (self.Z / self.mass) * particle.charge**2 * self.density
-        )
-
+        prefactor = self._dedx_prefactor(particle.charge)
         xi = 0.5 * prefactor * thickness / beta**2
         kappa = xi / Wmax
         mean_energy_loss = (
@@ -356,19 +376,13 @@ class Material:
         # protocol-safe momentum: p = beta * gamma * m
         momentum = beta * gamma * particle.mass
         z = particle.charge
-        x_ref = (
-            (thickness if reference_thickness is None else reference_thickness)
-            * self.density
-            / self.radiation_length
-        )
-        x_seg = thickness * self.density / self.radiation_length
-        theta0_ref = (
+        x_over_X0 = thickness * self.density / self.radiation_length
+        theta0 = (
             (13.6 * u.MeV / (beta * momentum))
             * z
-            * jnp.sqrt(x_ref)
-            * (1.0 + 0.038 * jnp.log(x_ref * z**2 / beta**2))
+            * jnp.sqrt(x_over_X0)
+            * (1.0 + 0.038 * jnp.log(x_over_X0 * z**2 / beta**2))
         )
-        theta0 = theta0_ref * jnp.sqrt(x_seg / x_ref)
         return InteractionParams(
             xi=xi,
             kappa=kappa,
@@ -376,11 +390,11 @@ class Material:
             mode_energy_loss=mode_energy_loss,
             theta0=theta0,
             thickness=thickness,
-            radiation_lengths=x_seg,
+            radiation_lengths=x_over_X0,
             beta=beta,
             momentum=momentum,
             charge=z,
-            Z=float(self.Z),
+            Z=self.mean_Z,
             scattering_length_ratio=self.scattering_length_ratio,
             electron_ratio=self.electron_ratio,
         )
@@ -410,41 +424,34 @@ MATERIALS: dict[str, Material] = {
     # https://pdg.lbl.gov/2025/AtomicNuclearProperties/HTML/aluminum_Al.html
     "aluminum_Al": Material(
         name="Aluminum",
-        Z=13,
-        mass=26.9815385 * u.g / u.mol,
         density=2.699 * u.g / u.cm3,
         mean_excitation=166.0 * u.eV,
         plasma_energy=32.86 * u.eV,
         radiation_length=24.01 * u.g / u.cm2,
-        is_atomic=True,
         density_correction=DensityCorrection(
             C=4.2395, x0=0.1708, x1=3.0127, a=0.0802, k=3.6345, delta0=0.12
         ),
+        composition=(Element(Z=13, A=26.9815385 * u.g / u.mol, mass_fraction=1.0),),
     ),
     # https://pdg.lbl.gov/2025/AtomicNuclearProperties/HTML/silicon_Si.html
     "silicon_Si": Material(
         name="Silicon",
-        Z=14,
-        mass=28.0855 * u.g / u.mol,
         density=2.329 * u.g / u.cm3,
         mean_excitation=173.0 * u.eV,
         plasma_energy=31.05 * u.eV,
         radiation_length=21.82 * u.g / u.cm2,
-        is_atomic=True,
         density_correction=DensityCorrection(
             C=4.4355, x0=0.2015, x1=2.8716, a=0.1492, k=3.2546, delta0=0.14
         ),
+        composition=(Element(Z=14, A=28.0855 * u.g / u.mol, mass_fraction=1.0),),
     ),
     # https://pdg.lbl.gov/2025/AtomicNuclearProperties/HTML/lithium_hydride_LiH.html
     "lithium_hydride_LiH": Material(
         name="Lithium Hydride",
-        Z=2,
-        mass=(2 / 0.50321) * u.g / u.mol,
         density=0.8200 * u.g / u.cm3,
         mean_excitation=36.5 * u.eV,
         plasma_energy=18.51 * u.eV,
         radiation_length=79.61 * u.g / u.cm2,
-        is_atomic=False,
         density_correction=DensityCorrection(
             C=2.3580, x0=-0.0988, x1=1.4515, a=0.9057, k=2.5849, delta0=0.0
         ),
@@ -464,13 +471,10 @@ MATERIALS: dict[str, Material] = {
     # TODO: Revisit Sternheimer corrections & other parameters at some point
     "lithium_hydride_MICE": Material(
         name="Lithium Hydride (MICE, 6Li-enriched)",
-        Z=2,
-        mass=(2 / 0.56624) * u.g / u.mol,
         density=0.69 * u.g / u.cm3,
         mean_excitation=36.5 * u.eV,
         plasma_energy=18.012 * u.eV,
         radiation_length=70.38 * u.g / u.cm2,
-        is_atomic=False,
         density_correction=DensityCorrection(
             C=2.4126, x0=-0.0988, x1=1.4515, a=0.9057, k=2.5849, delta0=0.0
         ),
@@ -484,27 +488,22 @@ MATERIALS: dict[str, Material] = {
     # https://indico.cern.ch/event/1446644/attachments/2918391/5121897/Cooling_Code_Benchmarking-1.pdf
     "liquid_hydrogen_H2": Material(
         name="Liquid Hydrogen",
-        Z=1,
-        mass=1.008 * u.g / u.mol,
         density=0.07080 * u.g / u.cm3,
         mean_excitation=21.8 * u.eV,
         plasma_energy=7.64 * u.eV,
         radiation_length=63.04 * u.g / u.cm2,
-        is_atomic=True,
         density_correction=DensityCorrection(
             C=3.0977, x0=0.4400, x1=1.8856, a=0.13483, k=5.6249, delta0=0.0
         ),
+        composition=(Element(Z=1, A=1.008 * u.g / u.mol, mass_fraction=1.0),),
     ),
     # https://pdg.lbl.gov/2025/AtomicNuclearProperties/HTML/silicon_dioxide_fused_quartz.html
     "silicon_dioxide_SiO2": Material(
         name="Silicon Dioxide",
-        Z=10,
-        mass=(10 / 0.49930) * u.g / u.mol,
         density=2.200 * u.g / u.cm3,
         mean_excitation=139.2 * u.eV,
         plasma_energy=30.20 * u.eV,
         radiation_length=27.05 * u.g / u.cm2,
-        is_atomic=False,
         density_correction=DensityCorrection(
             C=4.0560, x0=0.1500, x1=3.0140, a=0.08408, k=3.5064, delta0=0.0
         ),
