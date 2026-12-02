@@ -11,11 +11,12 @@ import jax.random as jr
 import numpy as np
 import pytest
 
+from beamline.jax.geometry import BeamPipe
 from beamline.jax.integrate.propagate import diffrax_solve
 from beamline.jax.kinematics import MuonStateDz
 
 N_BEAM = 10_000
-N_Z = 201  # 4 mm save spacing, fine enough for the aperture check
+N_Z = 201  # 4 mm save spacing
 SEED = 20240702
 
 
@@ -25,11 +26,11 @@ def test_benchmark_4_cooling_cell_no_absorber(artifacts_dir):
     measures integrator error.
 
     The entry-plane assertions cross-check the beam generator against the
-    optics diagnostics: if either drops a factor of the muon mass or beta, the
+    moment diagnostics: if either drops a factor of the muon mass or beta, the
     recovered emittance and beta function will not match Table 4.
     """
     field = cc.cooling_cell_field()
-    mass = float(cc.reference_muon().mass) / u.MeV
+    aperture = BeamPipe(radius=cc.APERTURE)
 
     beam = cc.make_beam(
         jr.key(SEED),
@@ -45,47 +46,37 @@ def test_benchmark_4_cooling_cell_no_absorber(artifacts_dir):
     @jax.jit
     @jax.vmap
     def run(start: MuonStateDz) -> MuonStateDz:
-        ys, _ = diffrax_solve(field=field, start=start, cts=zs, rtol=1e-7, atol=1e-9)
+        ys, _ = diffrax_solve(
+            field=field, start=start, cts=zs, aperture=aperture, rtol=1e-7, atol=1e-9
+        )
         return ys
 
     track = run(beam)
-
-    # Aperture losses counted on the save grid
-    rho = jnp.hypot(track.kin.p.x, track.kin.p.y)
-    survived = np.asarray(jnp.all(rho <= cc.APERTURE, axis=-1))
+    survived = np.asarray(track.is_alive()[:, -1])
     transmission = float(survived.mean())
 
-    entry = cc.optics(track, survived, 0, mass)
-    exit_ = cc.optics(track, survived, -1, mass)
-
-    header = [
-        "benchmark 4, Table 4 (low emittance), no absorber",
-        f"n_particles={N_BEAM}",
-        f"transmission={transmission:.6f}",
-        f"rf_phase_deg={cc.RF_PHASE_DEG}",
-        f"n_fringe_cells={cc.N_FRINGE}",
-        f"aperture_mm={cc.APERTURE / u.mm}",
-    ]
-    cc.write_cell_artifacts(
-        artifacts_dir,
-        "benchmark_4_cell_no_absorber",
-        zs,
-        track,
-        survived,
-        mass,
-        header,
+    metadata = {
+        "benchmark": "4, Table 4 (low emittance), no absorber",
+        "n_particles": N_BEAM,
+        "transmission": f"{transmission:.6f}",
+        "rf_phase_deg": cc.RF_PHASE_DEG,
+        "n_fringe_cells": cc.N_FRINGE,
+        "aperture_mm": cc.APERTURE / u.mm,
+    }
+    moments = cc.write_cell_artifacts(
+        artifacts_dir, "benchmark_4_cell_no_absorber", zs, track, survived, metadata
     )
 
     # Generator and diagnostics agree with Table 4.
-    assert entry["eps_perp_mm"] == pytest.approx(2.5e-3, rel=0.05)
-    assert entry["beta_perp_mm"] == pytest.approx(107.0, rel=0.05)
-    assert entry["eps_long_eV_ms"] == pytest.approx(1.304e-3, rel=0.05)
+    assert moments["eps_t"][0] == pytest.approx(2.5e-3 * u.mm, rel=0.05)
+    assert moments["beta_t"][0] == pytest.approx(107.0 * u.mm, rel=0.05)
+    assert moments["eps_long_eV_ms"][0] == pytest.approx(1.304e-3, rel=0.05)
     # Symplectic transport conserves both emittances.
-    assert exit_["eps_perp_mm"] == pytest.approx(entry["eps_perp_mm"], rel=0.01)
-    assert exit_["eps_long_eV_ms"] == pytest.approx(entry["eps_long_eV_ms"], rel=0.01)
+    assert moments["eps_t"][-1] == pytest.approx(moments["eps_t"][0], rel=0.01)
+    assert moments["eps_l"][-1] == pytest.approx(moments["eps_l"][0], rel=0.01)
     # A flipped coil polarity shows up here and almost nowhere else.
-    assert abs(exit_["L_kin_mm_MeV"]) < 0.05
+    assert abs(moments["l_kin"][-1]) < 0.05 * u.mm * u.MeV
     # RF sign convention: 20 deg off bunching must accelerate.
-    assert exit_["mean_E_MeV"] > entry["mean_E_MeV"]
+    assert moments["energy_mean"][-1] > moments["energy_mean"][0]
     # Table 4 sigma_x is 0.376 mm, so the aperture is 217 sigma away.
     assert transmission == pytest.approx(1.0)

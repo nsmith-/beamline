@@ -17,8 +17,8 @@ from beamline.jax.absorber.scattering import (
     mixture_scattering_sampler,
 )
 from beamline.jax.absorber.straggling import landau_energy_loss_sampler
-from beamline.jax.coordinates import Cartesian3, Cartesian4, Tangent, Transform
-from beamline.jax.emfield import EMTensorField, SumField, TransformEMField
+from beamline.jax.coordinates import Cartesian3, Cartesian4, Transform
+from beamline.jax.emfield import EMTensorField, StackedField, SumField, TransformEMField
 from beamline.jax.integrate.stochastic import (
     StochasticKick,
     energy_loss_kick,
@@ -27,7 +27,9 @@ from beamline.jax.integrate.stochastic import (
 from beamline.jax.kinematics import MuonStateDz
 from beamline.jax.magnet.solenoid import ThickSolenoid
 from beamline.jax.rfcavity.pillbox import PillboxCavity
-from beamline.jax.types import SBool, SFloat
+from beamline.jax.util.beam import beam_moments
+from beamline.jax.util.state_io import write_states_csv
+from beamline.jax.util.table_io import write_table_csv
 
 SOLENOID = ThickSolenoid(
     Rin=250.0 * u.mm,
@@ -62,46 +64,6 @@ def reference_muon() -> MuonStateDz:
         momentum=Cartesian3.make(z=REF_MOMENTUM),
         q=1,
     )
-
-
-class StackedField(EMTensorField):
-    """Structurally identical field components, summed under vmap.
-
-    SumField loops in Python, so XLA inlines one copy of each component's code.
-    With 14 coils that means 14 copies of ThickSolenoid's Carlson elliptic
-    integrals inside the ODE right-hand side, which makes compilation
-    intractable. Stacking the components into one pytree and vmapping traces
-    the solenoid once and makes the coil count a leading array axis instead.
-
-    Overrides __call__ rather than field_strength because the contraction in
-    EMTensorField.__call__ is linear in E and B (so summing outputs equals
-    summing fields), and because TransformEMField.field_strength deliberately
-    raises.
-    """
-
-    stacked: EMTensorField
-
-    def contains(self, point: Cartesian3) -> SBool:
-        return jnp.array(True)
-
-    def signed_time_to_boundary(self, ray: Tangent[Cartesian3]) -> SFloat:
-        ds = jax.vmap(lambda f: f.signed_time_to_boundary(ray))(self.stacked)
-        return ds[jnp.argmin(jnp.abs(ds))]
-
-    def field_strength(self, point: Cartesian4):
-        raise RuntimeError("This method should not be used, use __call__ instead")
-
-    def __call__(self, vec: Tangent[Cartesian4]) -> Tangent[Cartesian4]:
-        outs = jax.vmap(lambda f: f(vec))(self.stacked)
-        return Tangent(p=vec.p, t=Cartesian4(outs.t.coords.sum(axis=0)))
-
-
-def stack_fields(fields: list[EMTensorField]) -> StackedField:
-    """Combine same-shaped fields into one pytree with a leading component axis."""
-    return StackedField(
-        stacked=jax.tree.map(lambda *xs: jnp.stack(jnp.asarray(xs)), *fields)
-    )
-
 
 def cooling_cell_field(phase_deg: float = RF_PHASE_DEG) -> EMTensorField:
     """Coils plus the three-cell RF cavity for the demonstrator cell.
@@ -153,7 +115,7 @@ def cooling_cell_field(phase_deg: float = RF_PHASE_DEG) -> EMTensorField:
             )
         )
 
-    return SumField([stack_fields(coils), *cavities])
+    return SumField([StackedField.stack(coils), *cavities])
 
 
 def make_beam(
@@ -201,107 +163,46 @@ def make_beam(
 
     return one(x, y, ct, px, py, pz)
 
+def write_cell_artifacts(artifacts_dir, stem, zs, track, survived, metadata):
+    """Beam moments vs z (CSV + figure) and the surviving end-plane states.
 
-def optics(track: MuonStateDz, mask, index: int, mass: float) -> dict[str, float]:
-    """Optical quantities at save point `index`, over the masked particles.
-
-        eps_perp   = det(Sigma)^(1/4) / m over (x, px, y, py)   [mm]
-        beta_perp  = p <(x^2 + y^2)/2> / (m eps_perp)           [mm]
-        alpha_perp = -(<x px> + <y py>) / (2 m eps_perp)
-        L_kin      = <x py - y px>                              [mm MeV/c]
-        eps_long   = sqrt(det Sigma) over (t, E)                [eV ms]
-
-    eps_long is in eV*ms because that is the unit Tables 4 and 5 quote: their
-    sigma_t * sigma_E products are 1.304e-3 and 1.3047 in eV*ms.
-
-    The det^(1/4) estimator is biased low for small ensembles.
+    Returns the moments dict (arrays over save points) for assertions.
     """
-    sel = np.asarray(mask)
-    x = np.asarray(track.kin.p.x[sel, index]) / u.mm
-    y = np.asarray(track.kin.p.y[sel, index]) / u.mm
-    ct = np.asarray(track.kin.p.ct[sel, index])
-    px = np.asarray(track.kin.t.x[sel, index]) / u.MeV
-    py = np.asarray(track.kin.t.y[sel, index]) / u.MeV
-    pz = np.asarray(track.kin.t.z[sel, index]) / u.MeV
-    E = np.asarray(track.kin.t.ct[sel, index]) / u.MeV
+    mass = reference_muon().mass
+    moments = jax.vmap(beam_moments, in_axes=(1, None))(track, jnp.asarray(survived))
+    moments = {k: np.asarray(v) for k, v in moments.items()}
+    # benchmark note units: Tables 4 and 5 quote eps_long in eV*ms
+    moments["eps_long_eV_ms"] = moments["eps_l"] * mass / u.c_light / (u.eV * u.ms)
+    moments["survivors"] = np.asarray(track.is_alive()).mean(axis=0)
 
-    eps_perp = float(np.linalg.det(np.cov(np.stack([x, px, y, py]))) ** 0.25) / mass
-    p_mean = float(np.mean(np.sqrt(px**2 + py**2 + pz**2)))
-    t_ms = ct / u.c_light / u.ns * 1e-6
-    eps_long = float(np.sqrt(np.linalg.det(np.cov(np.stack([t_ms, E * 1e6])))))
+    write_table_csv(
+        artifacts_dir / f"{stem}_moments.csv",
+        {"z_mm": np.asarray(zs) / u.mm, **moments},
+        metadata=metadata,
+    )
+    end = jax.tree.map(lambda a: a[np.asarray(survived), -1], track)
+    write_states_csv(artifacts_dir / f"{stem}_end_states.csv", end)
 
-    return {
-        "eps_perp_mm": eps_perp,
-        "beta_perp_mm": p_mean * 0.5 * (x.var() + y.var()) / (mass * eps_perp),
-        "alpha_perp": float(
-            -0.5 * (np.cov(x, px)[0, 1] + np.cov(y, py)[0, 1]) / (mass * eps_perp)
-        ),
-        "L_kin_mm_MeV": float(np.mean(x * py - y * px)),
-        "eps_long_eV_ms": eps_long,
-        "mean_E_MeV": float(E.mean()),
-        "sigma_E_MeV": float(E.std()),
-        "p_mean_MeV": p_mean,
+    panels = {
+        r"$\beta_\perp$ [mm]": moments["beta_t"],
+        r"$\alpha_\perp$": moments["alpha_t"],
+        r"$L_{kin}$ [mm MeV/c]": moments["l_kin"],
+        r"$\epsilon_\perp$ [mm]": moments["eps_t"],
+        r"$\epsilon_L$ [eV ms]": moments["eps_long_eV_ms"],
+        r"$\langle p_z \rangle$ [MeV/c]": moments["pz_mean"],
+        r"$\sigma_E$ [MeV]": moments["energy_rms"],
+        "survivors": moments["survivors"],
     }
-
-
-def write_cell_artifacts(artifacts_dir, stem, zs, track, survived, mass, header):
-    """Write optics-vs-z, end-plane profiles, and a four-panel optics figure.
-
-    Returns the per-save-point optics dicts so the caller can assert on them.
-    """
-    rows = [optics(track, survived, i, mass) for i in range(len(zs))]
-    keys = list(rows[0])
-
-    # Optics along the cell: one row per save point.
-    with open(artifacts_dir / f"{stem}_optics.csv", "w") as f:
-        f.writelines(f"# {line}\n" for line in header)
-        f.write("z_mm," + ",".join(keys) + "\n")
-        f.writelines(
-            f"{zs[i] / u.mm:.4f}," + ",".join(f"{r[k]:.8g}" for k in keys) + "\n"
-            for i, r in enumerate(rows)
-        )
-
-    # End-plane profiles, one row per surviving particle. The PDF asks for
-    # x, px, y, py, t and kinetic energy.
-    sel = np.asarray(survived)
-    prof = np.column_stack(
-        [
-            np.asarray(track.kin.p.x[sel, -1]) / u.mm,
-            np.asarray(track.kin.t.x[sel, -1]) / u.MeV,
-            np.asarray(track.kin.p.y[sel, -1]) / u.mm,
-            np.asarray(track.kin.t.y[sel, -1]) / u.MeV,
-            np.asarray(track.kin.p.ct[sel, -1]) / u.c_light / u.ns,
-            np.asarray(track.kin.t.ct[sel, -1]) / u.MeV - mass,
-        ]
-    )
-    np.savetxt(
-        artifacts_dir / f"{stem}_profiles.csv",
-        prof,
-        delimiter=",",
-        fmt="%.6f",
-        header="\n".join([*header, "x_mm,px_MeV,y_mm,py_MeV,t_ns,KE_MeV"]),
-        comments="# ",
-    )
-
     zmm = np.asarray(zs) / u.mm
-    fig, axes = plt.subplots(2, 2, figsize=(12, 8))
-    for ax, key, lab in zip(
-        axes.flat,
-        ["beta_perp_mm", "L_kin_mm_MeV", "eps_perp_mm", "eps_long_eV_ms"],
-        [
-            r"$\beta_\perp$ [mm]",
-            r"$L_{kin}$ [mm MeV/c]",
-            r"$\epsilon_\perp$ [mm]",
-            r"$\epsilon_L$ [eV ms]",
-        ],
-        strict=True,
-    ):
-        ax.plot(zmm, [r[key] for r in rows], lw=1.2)
-        ax.set(xlabel="z [mm]", ylabel=lab)
+    fig, axes = plt.subplots(2, 4, figsize=(18, 7), sharex=True)
+    for ax, (label, values) in zip(axes.flat, panels.items(), strict=True):
+        ax.plot(zmm, values, lw=1.2)
+        ax.set(ylabel=label)
         ax.grid(alpha=0.3)
+    for ax in axes[-1]:
+        ax.set_xlabel("z [mm]")
     fig.suptitle(stem.replace("_", " "))
     fig.tight_layout()
-    fig.savefig(artifacts_dir / f"{stem}_optics.png", dpi=140)
+    fig.savefig(artifacts_dir / f"{stem}_moments.png", dpi=140)
     plt.close(fig)
-
-    return rows
+    return moments

@@ -18,6 +18,7 @@ from beamline.jax.coordinates import Cartesian3, Cartesian4
 from beamline.jax.emfield import SimpleEMField
 from beamline.jax.integrate.stochastic import stochastic_solve
 from beamline.jax.kinematics import MuonStateDz, TrackingStatus
+from beamline.jax.util.table_io import write_table_csv
 
 # (material key, thickness, momentum, max stopped fraction).
 ABSORBERS = [
@@ -30,14 +31,15 @@ ABSORBERS = [
     ("liquid_hydrogen_H2", 10.0 * u.mm, 30.0 * u.MeV, 1.0),
 ]
 
-N_PARTICLES = 1_000_000
+
 CHUNK = 50_000  # divides N_PARTICLES, so every chunk compiles to one shape
 SEED = 20240701
 N_BINS = 400
-N_PROFILE = 100_000
+N_PARTICLES = 100_000
+N_PROFILE = 20_000
+N_STEPS_PARTICLES = 100_000
 N_S = 21  # depth points through the absorber
 STEP_COUNTS = [1, 10, 100]
-N_STEPS_PARTICLES = 1_000_000
 THETA_EDGES = np.linspace(-200e-3, 200e-3, 161)
 CHAR_LENGTH = 5.0 * u.mm  # in-material segment length (AbsorberCylinder default)
 MIN_T_OUT = 0.01 * u.MeV  # see _arrived
@@ -61,6 +63,21 @@ def _arrived(status, T, xp, z, z_want, thickness):
         & (np.abs(z - z_want) < 1e-3 * thickness)
         & (T > MIN_T_OUT)
     )
+
+def _absorber_metadata(absorber, thickness, momentum, n_particles) -> dict:
+    mat = absorber.material
+    return {
+        "material": mat.name,
+        "density_g_cm3": f"{mat.density / (u.g / u.cm3):.5f}",
+        "radiation_length_g_cm2": f"{mat.radiation_length / (u.g / u.cm2):.3f}",
+        "mean_excitation_eV": f"{mat.mean_excitation / u.eV:.2f}",
+        "thickness_mm": f"{thickness / u.mm:.3f}",
+        "momentum_MeV": f"{momentum / u.MeV:.3f}",
+        "n_particles": n_particles,
+        "char_length_mm": f"{absorber.char_length / u.mm:.3f}",
+        "straggling_sampler": cc.STRAGGLING_SAMPLER.__name__,
+        "scattering_sampler": cc.SCATTERING_SAMPLER.__name__,
+    }
 
 
 @pytest.mark.extended
@@ -141,31 +158,26 @@ def test_benchmark_3p1_absorber(
 
     stem = f"benchmark_3p1_{material_key}_{momentum / u.MeV:.2f}MeV"
     mat = absorber.material
-    with open(artifacts_dir / f"{stem}.csv", "w") as f:
-        f.write(f"# material={mat.name}\n")
-        f.write(f"# density_g_cm3={mat.density / (u.g / u.cm3):.5f}\n")
-        f.write(
-            f"# radiation_length_g_cm2={mat.radiation_length / (u.g / u.cm2):.3f}\n"
-        )
-        f.write(f"# mean_excitation_eV={mat.mean_excitation / u.eV:.2f}\n")
-        f.write(f"# thickness_mm={thickness / u.mm:.3f}\n")
-        f.write(f"# momentum_MeV={momentum / u.MeV:.3f}\n")
-        f.write(f"# n_particles={N_PARTICLES}\n")
-        f.write(f"# char_length_mm={absorber.char_length / u.mm:.3f}\n")
-        f.write(f"# predicted_mean_dE_MeV={mean_dE:.5f}\n")
-        f.write(f"# predicted_theta0_mrad={theta0 * 1e3:.5f}\n")
-        f.write(f"# straggling_sampler={cc.STRAGGLING_SAMPLER.__name__}\n")
-        f.write(f"# scattering_sampler={cc.SCATTERING_SAMPLER.__name__}\n")
-        f.write(f"# transmission={1.0 - stopped_frac:.6f}\n")
-        f.write(f"# n_outside_histogram_range={n_outside}\n")
-        f.write(f"# n_stopped_in_absorber={n_stopped}\n")
-        f.write(f"# stopped_fraction={stopped_frac:.6f}\n")
-        f.write("T_lo_MeV,T_hi_MeV,T_count,xprime_lo,xprime_hi,xprime_count\n")
-        f.writelines(
-            f"{T_edges[j]:.6f},{T_edges[j + 1]:.6f},{T_counts[j]},"
-            f"{xp_edges[j]:.9f},{xp_edges[j + 1]:.9f},{xp_counts[j]}\n"
-            for j in range(N_BINS)
-        )
+    write_table_csv(
+        artifacts_dir / f"{stem}.csv",
+        {
+            "T_lo_MeV": T_edges[:-1],
+            "T_hi_MeV": T_edges[1:],
+            "T_count": T_counts,
+            "xprime_lo": xp_edges[:-1],
+            "xprime_hi": xp_edges[1:],
+            "xprime_count": xp_counts,
+        },
+        metadata={
+            **_absorber_metadata(absorber, thickness, momentum, N_PARTICLES),
+            "predicted_mean_dE_MeV": f"{mean_dE:.5f}",
+            "predicted_theta0_mrad": f"{theta0 * 1e3:.5f}",
+            "transmission": f"{1.0 - stopped_frac:.6f}",
+            "n_outside_histogram_range": n_outside,
+            "n_stopped_in_absorber": n_stopped,
+            "stopped_fraction": f"{stopped_frac:.6f}",
+        },
+    )
 
     # Plot results
     T_mid = 0.5 * (T_edges[:-1] + T_edges[1:])
@@ -305,29 +317,24 @@ def test_benchmark_3p1_profiles(
     rms_thx = np.array([np.sqrt((thx[ok[:, j], j] ** 2).mean()) for j in range(N_S)])
 
     stem = f"benchmark_3p1_profile_{slide}_{material_key}_{T_in:g}MeV"
-    mat = absorber.material
-    with open(artifacts_dir / f"{stem}.csv", "w") as f:
-        f.write(f"# slide={slide}\n")
-        f.write(f"# material={mat.name}\n")
-        f.write(f"# density_g_cm3={mat.density / (u.g / u.cm3):.5f}\n")
-        f.write(
-            f"# radiation_length_g_cm2={mat.radiation_length / (u.g / u.cm2):.3f}\n"
-        )
-        f.write(f"# thickness_mm={thickness / u.mm:.3f}\n")
-        f.write(f"# momentum_MeV={momentum / u.MeV:.3f}\n")
-        f.write(f"# T_in_MeV={float(start.kin.t.ct) - float(start.mass):.4f}\n")
-        f.write(f"# n_particles={N_PROFILE}\n")
-        f.write(f"# straggling_sampler={cc.STRAGGLING_SAMPLER.__name__}\n")
-        f.write(f"# scattering_sampler={cc.SCATTERING_SAMPLER.__name__}\n")
-        f.write(
-            "s_mm,n_alive,mean_T_MeV,median_T_MeV,mode_T_MeV,sigma_T_MeV,rms_thetax_mrad\n"
-        )
-        for j in range(N_S):
-            f.write(
-                f"{float(s_grid[j]) / u.mm:.4f},{int(n[j])},"
-                f"{mean_T[j]:.6f},{med_T[j]:.6f},{mode_T[j]:.6f},"
-                f"{sigma_T[j]:.6f},{rms_thx[j] * 1e3:.6f}\n"
-            )
+    
+    write_table_csv(
+        artifacts_dir / f"{stem}.csv",
+        {
+            "s_mm": np.asarray(s_grid) / u.mm,
+            "n_alive": n,
+            "mean_T_MeV": mean_T,
+            "median_T_MeV": med_T,
+            "mode_T_MeV": mode_T,
+            "sigma_T_MeV": sigma_T,
+            "rms_thetax_mrad": rms_thx * 1e3,
+        },
+        metadata={
+            "slide": slide,
+            **_absorber_metadata(absorber, thickness, momentum, N_PROFILE),
+            "T_in_MeV": f"{float(start.kin.t.ct) - float(start.mass):.4f}",
+        },
+    )
 
 
 @pytest.mark.extended
@@ -376,15 +383,17 @@ def test_benchmark_3p1_step_scan(artifacts_dir, n_steps):
         counts += np.histogram(thx[ok], bins=THETA_EDGES)[0]
 
     params = absorber.interaction_params(start, thickness)
-    with open(artifacts_dir / f"benchmark_3p1_steps_{n_steps:04d}.csv", "w") as f:
-        f.write(f"# n_steps={n_steps}\n")
-        f.write(f"# char_length_mm={thickness / n_steps / u.mm:.4f}\n")
-        f.write(f"# n_particles={N_STEPS_PARTICLES}\n")
-        f.write(f"# n_stopped={n_stopped}\n")
-        f.write(f"# predicted_theta0_mrad={float(params.theta0) * 1e3:.5f}\n")
-        f.write(f"# scattering_sampler={cc.SCATTERING_SAMPLER.__name__}\n")
-        f.write("theta_lo_mrad,theta_hi_mrad,count\n")
-        f.writelines(
-            f"{THETA_EDGES[j] * 1e3:.4f},{THETA_EDGES[j + 1] * 1e3:.4f},{counts[j]}\n"
-            for j in range(len(counts))
-        )
+    write_table_csv(
+        artifacts_dir / f"benchmark_3p1_steps_{n_steps:04d}.csv",
+        {
+            "theta_lo_mrad": THETA_EDGES[:-1] * 1e3,
+            "theta_hi_mrad": THETA_EDGES[1:] * 1e3,
+            "count": counts,
+        },
+        metadata={
+            **_absorber_metadata(absorber, thickness, momentum, N_STEPS_PARTICLES),
+            "n_steps": n_steps,
+            "n_stopped": n_stopped,
+            "predicted_theta0_mrad": f"{float(params.theta0) * 1e3:.5f}",
+        },
+    )

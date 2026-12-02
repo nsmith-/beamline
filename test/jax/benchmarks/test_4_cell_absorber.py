@@ -40,16 +40,14 @@ def test_benchmark_4_cooling_cell_absorber(artifacts_dir):
       RF: transit-time factor 0.652, gain 3.687 MeV, net +1.97 MeV per cell
     """
     field = cc.cooling_cell_field()
-    mass = float(cc.reference_muon().mass) / u.MeV
+    lih = MATERIALS["lithium_hydride_LiH"]
 
-    # An absorber at each end
+    # An absorber at each end, as one vmapped volume
     def place(zc):
         return TransformMaterialVolume(
             transform=Transform.make_translation(z=zc),
             material=AbsorberCylinder(
-                material=MATERIALS["lithium_hydride_LiH"],
-                radius=cc.APERTURE,
-                length=cc.ABSORBER_HALF,
+                material=lih, radius=cc.APERTURE, length=cc.ABSORBER_HALF
             ),
         )
 
@@ -92,40 +90,23 @@ def test_benchmark_4_cooling_cell_absorber(artifacts_dir):
     survived = np.asarray(track.is_alive()[:, -1])
     transmission = float(survived.mean())
 
-    entry = cc.optics(track, survived, 0, mass)
-    exit_ = cc.optics(track, survived, -1, mass)
-
-    lih = MATERIALS["lithium_hydride_LiH"]
-    header = [
-        "benchmark 4, Table 5 (nominal emittance), 5 mm LiH at each end",
-        f"material={lih.name}",
-        f"density_g_cm3={lih.density / (u.g / u.cm3):.5f}",
-        (
-            "NOTE density is the PDG tabulated 0.82 g/cm3; benchmark PDF Table 1 "
-            "specifies 0.69 for LiH"
-        ),
-        f"absorber_half_thickness_mm={cc.ABSORBER_HALF / u.mm}",
-        f"n_particles={N_BEAM}",
-        f"transmission={transmission:.6f}",
-        f"rf_phase_deg={cc.RF_PHASE_DEG}",
-        f"eps_perp_in={entry['eps_perp_mm']:.6f}",
-        f"eps_perp_out={exit_['eps_perp_mm']:.6f}",
-        f"eps_long_in={entry['eps_long_eV_ms']:.6f}",
-        f"eps_long_out={exit_['eps_long_eV_ms']:.6f}",
-    ]
-    cc.write_cell_artifacts(
-        artifacts_dir,
-        "benchmark_4_cell_absorber",
-        zs,
-        track,
-        survived,
-        mass,
-        header,
+    metadata = {
+        "benchmark": "4, Table 5 (nominal emittance), 5 mm LiH at each end",
+        "material": lih.name,
+        "density_g_cm3": f"{lih.density / (u.g / u.cm3):.5f}",
+        "note": "density is the PDG 0.82 g/cm3; benchmark Table 1 specifies 0.69",
+        "absorber_half_thickness_mm": cc.ABSORBER_HALF / u.mm,
+        "n_particles": N_BEAM,
+        "transmission": f"{transmission:.6f}",
+        "rf_phase_deg": cc.RF_PHASE_DEG,
+    }
+    moments = cc.write_cell_artifacts(
+        artifacts_dir, "benchmark_4_cell_absorber", zs, track, survived, metadata
     )
 
     # Table 5 sigma_x is 11.9 mm, so the aperture is only 6.9 sigma away and
     # some loss is expected; anything drastic means the optics are wrong.
     assert transmission > 0.5, f"transmission {transmission:.3f} implausibly low"
-    assert exit_["eps_perp_mm"] < entry["eps_perp_mm"], (
+    assert moments["eps_t"][-1] < moments["eps_t"][0], (
         "transverse emittance did not cool; check absorber placement and RF phase sign"
     )
