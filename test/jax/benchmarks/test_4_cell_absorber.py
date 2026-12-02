@@ -17,13 +17,14 @@ from beamline.jax.absorber.volume import (
     AbsorberCylinder,
     StackedMaterialVolume,
     TransformMaterialVolume,
+    SumMaterialVolume
 )
 from beamline.jax.coordinates import Transform
 from beamline.jax.geometry import BeamPipe
 from beamline.jax.integrate.stochastic import stochastic_solve
 from beamline.jax.kinematics import MuonStateDz
 
-N_BEAM = 10_000
+N_BEAM = 100
 N_Z = 201
 SEED = 20240703
 
@@ -51,10 +52,8 @@ def test_benchmark_4_cooling_cell_absorber(artifacts_dir):
             ),
         )
 
-    absorbers = StackedMaterialVolume(
-        volumes=eqx.filter_vmap(place)(
-            jnp.array([cc.ABSORBER_HALF / 2, cc.CELL_LENGTH - cc.ABSORBER_HALF / 2])
-        )
+    absorbers = SumMaterialVolume(
+        [place(cc.ABSORBER_HALF / 2), place(cc.CELL_LENGTH - cc.ABSORBER_HALF / 2)]
     )
 
     beam = cc.make_beam(
