@@ -175,9 +175,9 @@ class CylinderVolume(Volume):
             plane_v=Cartesian3.make(y=self.radius, z=self.length / 2),
         )
         t2 = jnp.where(uu**2 + vv**2 <= 1.0, t2, jnp.inf)
-        ts = jnp.array([tcyl, t1, t2])
+        ts = jnp.array([jnp.abs(tcyl), t1, t2])
         t_forward = jnp.min(jnp.where(ts >= 0, ts, jnp.inf))
-        inside = ((tcyl <= 0.0) | ~jnp.isfinite(tcyl)) & (t1 * t2 <= 0.0)
+        inside = self.contains(ray.p)
         return jnp.where(inside, -t_forward, t_forward)
 
 

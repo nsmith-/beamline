@@ -6,18 +6,28 @@ spectrum: the *mode* via a Gaussian fit to the peak, and the *mean* / *median*
 
 Only numpy + scipy are required.
 """
+
 from __future__ import annotations
+
+import contextlib
 
 import numpy as np
 from scipy.optimize import curve_fit
+from scipy.stats import median_abs_deviation
+
+
+def robust_sigma(samples) -> float:
+    """Gaussian-equivalent width, 1.4826 * MAD (median-centred)"""
+    return float(median_abs_deviation(samples, scale="normal"))
 
 
 def _gaussian(x, amp, mu, sigma):
     return amp * np.exp(-0.5 * ((x - mu) / sigma) ** 2)
 
 
-def gaussian_peak_fit(samples, bins=400, k=1.0, n_iter=4, init_window_frac=0.5,
-                      hist_range=None):
+def gaussian_peak_fit(
+    samples, bins=400, k=1.0, n_iter=4, init_window_frac=0.5, hist_range=None
+):
     """Iterative Gaussian fit to the peak of a skewed distribution.
 
     Parameters
@@ -55,13 +65,14 @@ def gaussian_peak_fit(samples, bins=400, k=1.0, n_iter=4, init_window_frac=0.5,
         x, y = centers[mask], counts[mask].astype(float)
         if x.size < 4:
             break
-        yerr = np.sqrt(np.maximum(y, 1.0))          # Poisson, floored at 1
+        yerr = np.sqrt(np.maximum(y, 1.0))  # Poisson, floored at 1
         if popt is None:
             p0 = [y.max(), x[y.argmax()], max((hi - lo) / 4.0, 1e-6)]
         else:
             p0 = popt
-        popt, pcov = curve_fit(_gaussian, x, y, p0=p0, sigma=yerr,
-                               absolute_sigma=True, maxfev=20000)
+        popt, pcov = curve_fit(
+            _gaussian, x, y, p0=p0, sigma=yerr, absolute_sigma=True, maxfev=20000
+        )
         mu, sigma = popt[1], abs(popt[2])
         lo, hi = mu - k * sigma, mu + k * sigma
 
@@ -72,16 +83,22 @@ def gaussian_peak_fit(samples, bins=400, k=1.0, n_iter=4, init_window_frac=0.5,
             f"hist_range={hist_range}). Increase `bins` or narrow `hist_range`."
         )
     return {
-        "mode": float(popt[1]), "mode_err": float(perr[1]),
-        "sigma": float(abs(popt[2])), "sigma_err": float(perr[2]),
-        "amp": float(popt[0]), "popt": popt,
-        "fit_lo": float(lo), "fit_hi": float(hi),
-        "centers": centers, "counts": counts,
+        "mode": float(popt[1]),
+        "mode_err": float(perr[1]),
+        "sigma": float(abs(popt[2])),
+        "sigma_err": float(perr[2]),
+        "amp": float(popt[0]),
+        "popt": popt,
+        "fit_lo": float(lo),
+        "fit_hi": float(hi),
+        "centers": centers,
+        "counts": counts,
     }
 
 
-def bootstrap_stats(samples, n_boot=500, seed=0, fit_mode=True, bins=400,
-                    hist_range=None):
+def bootstrap_stats(
+    samples, n_boot=500, seed=0, fit_mode=True, bins=400, hist_range=None
+):
     """Mean, median (and optionally a Gaussian-fit mode) with bootstrap errors.
 
     Each error is the standard deviation of the statistic across `n_boot`
@@ -102,11 +119,10 @@ def bootstrap_stats(samples, n_boot=500, seed=0, fit_mode=True, bins=400,
         means[b] = s.mean()
         medians[b] = np.median(s)
         if fit_mode:
-            try:
-                modes[b] = gaussian_peak_fit(s, bins=bins,
-                                             hist_range=hist_range)["mode"]
-            except Exception:
-                pass  # leave as NaN; skipped below
+            with contextlib.suppress(Exception):
+                modes[b] = gaussian_peak_fit(s, bins=bins, hist_range=hist_range)[
+                    "mode"
+                ]
 
     out = {
         "mean": float(samples.mean()),
@@ -124,13 +140,17 @@ def bootstrap_stats(samples, n_boot=500, seed=0, fit_mode=True, bins=400,
     return out
 
 
-def summarize(samples, name="dE", n_boot=500, bins=400, hist_range=None,
-              seed=0):
+def summarize(samples, name="dE", n_boot=500, bins=400, hist_range=None, seed=0):
     """Convenience: compute everything and return a printable dict."""
-    res = bootstrap_stats(samples, n_boot=n_boot, seed=seed, bins=bins,
-                          hist_range=hist_range)
+    res = bootstrap_stats(
+        samples, n_boot=n_boot, seed=seed, bins=bins, hist_range=hist_range
+    )
     print(f"[{name}]  N = {len(samples):,}")
-    print(f"  mode   = {res['mode']:.4f} +/- {res['mode_err']:.4f}   (Gaussian peak fit)")
+    print(
+        f"  mode   = {res['mode']:.4f} +/- {res['mode_err']:.4f}   (Gaussian peak fit)"
+    )
     print(f"  median = {res['median']:.4f} +/- {res['median_err']:.4f}   (bootstrap)")
-    print(f"  mean   = {res['mean']:.4f} +/- {res['mean_err']:.4f}   (bootstrap; tail-sensitive)")
+    print(
+        f"  mean   = {res['mean']:.4f} +/- {res['mean_err']:.4f}   (bootstrap; tail-sensitive)"
+    )
     return res

@@ -13,9 +13,12 @@ volumes to decide where and how to apply stochastic kicks.
 from __future__ import annotations
 
 from abc import abstractmethod
+from collections.abc import Sequence
 
 import equinox as eqx
 import hepunits as u
+import jax
+import jax.numpy as jnp
 
 from beamline.jax.absorber.material import InteractionParams, Material
 from beamline.jax.coordinates import Cartesian3, Tangent, Transform
@@ -24,7 +27,7 @@ from beamline.jax.geometry import (
     Volume,
 )
 from beamline.jax.kinematics import ParticleState
-from beamline.jax.types import SBool, SFloat
+from beamline.jax.types import SBool, SFloat, SInt
 
 
 class MaterialVolume(Volume):
@@ -143,3 +146,89 @@ class AbsorberCylinder(MaterialVolume, CylinderVolume):
         )
         pmag = abs(state.kin.t.to_cartesian3())
         return self.contains(state.kin.p.to_cartesian3()) & (pmag < p_stop)
+
+
+class SumMaterialVolume(MaterialVolume):
+    """Union of non-overlapping material volumes (mirrors ``SumField``)
+
+    Interaction parameters come from whichever component contains the point.
+    The result is undefined if two components overlap.
+    """
+
+    components: list[MaterialVolume]
+
+    def characteristic_length(self) -> SFloat:
+        return jnp.min(jnp.array([c.characteristic_length() for c in self.components]))
+
+    def contains(self, point: Cartesian3) -> SBool:
+        return jnp.any(jnp.array([c.contains(point) for c in self.components]))
+
+    def signed_time_to_boundary(self, ray: Tangent[Cartesian3]) -> SFloat:
+        ds = jnp.array([c.signed_time_to_boundary(ray) for c in self.components])
+        return ds[jnp.argmin(jnp.abs(ds))]
+
+    def interaction_params(
+        self, state: ParticleState, thickness: SFloat
+    ) -> InteractionParams:
+        point = state.kin.p.to_cartesian3()
+        inside = jnp.array([c.contains(point) for c in self.components])
+        per = [c.interaction_params(state, thickness) for c in self.components]
+        stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *per)
+        return jax.tree.map(lambda x: jnp.sum(jnp.where(inside, x, 0.0)), stacked)
+
+    def is_stopped(self, state: ParticleState) -> SBool:
+        return jnp.any(jnp.array([c.is_stopped(state) for c in self.components]))
+
+
+class StackedMaterialVolume(MaterialVolume):
+    """Union of non-overlapping, identically-structured material volumes
+
+    The material analogue of ``StackedField``: every array leaf of ``volumes``
+    carries a leading axis indexing the member, e.g. from ``eqx.filter_vmap`` over
+    a function returning a ``TransformMaterialVolume``, or from ``stack``.
+    Geometry queries are vmapped, so trace and compile cost do not grow with the
+    number of members, and ``interaction_params`` is evaluated once, for the
+    member containing the particle (zero outside every member), rather than once
+    per member as in ``SumMaterialVolume``.
+    """
+
+    volumes: MaterialVolume
+    """A batched material volume, with a leading axis on all array leaves"""
+
+    @classmethod
+    def stack(cls, volumes: Sequence[MaterialVolume]) -> StackedMaterialVolume:
+        """Stack identically-structured volumes along a new leading axis"""
+        return cls(volumes=jax.tree.map(lambda *xs: jnp.stack(xs), *volumes))
+
+    def _member(self, index: SInt) -> MaterialVolume:
+        arrays, static = eqx.partition(self.volumes, eqx.is_array)
+        return eqx.combine(jax.tree.map(lambda x: x[index], arrays), static)
+
+    def _inside(self, point: Cartesian3):
+        return eqx.filter_vmap(lambda v: v.contains(point))(self.volumes)
+
+    def characteristic_length(self) -> SFloat:
+        lengths = eqx.filter_vmap(lambda v: jnp.asarray(v.characteristic_length()))(
+            self.volumes
+        )
+        return jnp.min(lengths)
+
+    def contains(self, point: Cartesian3) -> SBool:
+        return jnp.any(self._inside(point))
+
+    def signed_time_to_boundary(self, ray: Tangent[Cartesian3]) -> SFloat:
+        ds = eqx.filter_vmap(lambda v: jnp.asarray(v.signed_time_to_boundary(ray)))(
+            self.volumes
+        )
+        return ds[jnp.argmin(jnp.abs(ds))]
+
+    def interaction_params(
+        self, state: ParticleState, thickness: SFloat
+    ) -> InteractionParams:
+        inside = self._inside(state.kin.p.to_cartesian3())
+        params = self._member(jnp.argmax(inside)).interaction_params(state, thickness)
+        any_inside = jnp.any(inside)
+        return jax.tree.map(lambda x: jnp.where(any_inside, x, 0.0), params)
+
+    def is_stopped(self, state: ParticleState) -> SBool:
+        return jnp.any(eqx.filter_vmap(lambda v: v.is_stopped(state))(self.volumes))

@@ -103,7 +103,9 @@ def _batch_pz(
             start,
             zs,
             key,
-            kick=StochasticKick(straggling=energy_loss_kick(landau_energy_loss_sampler)),
+            kick=StochasticKick(
+                straggling=energy_loss_kick(landau_energy_loss_sampler)
+            ),
             forward_mode=forward_mode,
             debug=debug,
         )
