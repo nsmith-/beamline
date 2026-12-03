@@ -17,14 +17,13 @@ from beamline.jax.absorber.volume import (
     AbsorberCylinder,
     StackedMaterialVolume,
     TransformMaterialVolume,
-    SumMaterialVolume
 )
 from beamline.jax.coordinates import Transform
 from beamline.jax.geometry import BeamPipe
 from beamline.jax.integrate.stochastic import stochastic_solve
 from beamline.jax.kinematics import MuonStateDz
 
-N_BEAM = 100
+N_BEAM = 2000
 N_Z = 201
 SEED = 20240703
 
@@ -52,8 +51,10 @@ def test_benchmark_4_cooling_cell_absorber(artifacts_dir):
             ),
         )
 
-    absorbers = SumMaterialVolume(
-        [place(cc.ABSORBER_HALF / 2), place(cc.CELL_LENGTH - cc.ABSORBER_HALF / 2)]
+    absorbers = StackedMaterialVolume(
+        volumes=eqx.filter_vmap(place)(
+            jnp.array([cc.ABSORBER_HALF / 2, cc.CELL_LENGTH - cc.ABSORBER_HALF / 2])
+        )
     )
 
     beam = cc.make_beam(
@@ -68,26 +69,22 @@ def test_benchmark_4_cooling_cell_absorber(artifacts_dir):
     zs = jnp.linspace(0.0 * u.mm, cc.CELL_LENGTH, N_Z)
     keys = jr.split(jr.key(SEED + 1), N_BEAM)
 
-    @jax.jit
-    @jax.vmap
-    def run(start: MuonStateDz, key) -> MuonStateDz:
-        ys, _ = stochastic_solve(
-            field,
-            absorbers,
-            start,
-            zs,
-            key,
-            kick=cc.KICK,
-            aperture=BeamPipe(radius=cc.APERTURE),
-        )
-        return ys
+    def make_run(kick):
+        @jax.jit
+        @jax.vmap
+        def run(start: MuonStateDz, key) -> MuonStateDz:
+            ys, _ = stochastic_solve(
+                field, absorbers, start, zs, key,
+                kick=kick, aperture=BeamPipe(radius=cc.APERTURE),
+            )
+            return ys
+        return run
 
-    track = run(beam, keys)
+    track = make_run(cc.KICK)(beam, keys)
+    baseline = make_run(None)(beam, keys)
 
-    # Aperture losses (checked every step) and muons that ranged out in an
-    # absorber are no longer ALIVE; lost muons are frozen where they were lost.
-    survived = np.asarray(track.is_alive()[:, -1])
-    transmission = float(survived.mean())
+    survived = np.asarray(track.is_alive()[:, -1] & baseline.is_alive()[:, -1])
+    transmission = float(np.asarray(track.is_alive()[:, -1]).mean())
 
     metadata = {
         "benchmark": "4, Table 5 (nominal emittance), 5 mm LiH at each end",
@@ -103,9 +100,19 @@ def test_benchmark_4_cooling_cell_absorber(artifacts_dir):
         artifacts_dir, "benchmark_4_cell_absorber", zs, track, survived, metadata
     )
 
-    # Table 5 sigma_x is 11.9 mm, so the aperture is only 6.9 sigma away and
-    # some loss is expected; anything drastic means the optics are wrong.
-    assert transmission > 0.5, f"transmission {transmission:.3f} implausibly low"
-    assert moments["eps_t"][-1] < moments["eps_t"][0], (
-        "transverse emittance did not cool; check absorber placement and RF phase sign"
+    base = cc.write_cell_artifacts(
+        artifacts_dir, "benchmark_4_cell_absorber_no_kicks", zs, baseline, survived, metadata
     )
+    assert transmission > 0.5, f"transmission {transmission:.3f} implausibly low"
+
+    def across(i0, i1):
+        """eps_t change between save points i0 and i1, relative to transport alone"""
+        kicked = moments["eps_t"][i1] / moments["eps_t"][i0]
+        bare = base["eps_t"][i1] / base["eps_t"][i0]
+        return kicked / bare - 1.0
+
+    z = np.asarray(zs)
+    after_first = int(np.searchsorted(z, cc.ABSORBER_HALF))
+    before_second = int(np.searchsorted(z, cc.CELL_LENGTH - cc.ABSORBER_HALF)) - 1
+    d1, d2 = across(0, after_first), across(before_second, -1)
+    assert d1 < 0 and d2 < 0, f"absorbers did not cool: {d1:+.3%}, {d2:+.3%}"
