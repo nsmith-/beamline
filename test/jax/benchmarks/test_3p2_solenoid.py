@@ -265,7 +265,6 @@ def reference_benchmark_3p2_solenoid():
             args=fieldobj,
             saveat=diffrax.SaveAt(ts=zs),
             stepsize_controller=stepsize,
-            max_steps=2**16,
         )
         return jax.tree.map(lambda x: x[-1], sol.ys)
 

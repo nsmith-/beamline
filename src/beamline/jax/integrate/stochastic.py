@@ -226,6 +226,7 @@ class StochasticKick(eqx.Module):
             state = self.scattering(state, params, k_scat)
         return state
 
+
 def _detach[T](tree: T) -> T:
     """``lax.stop_gradient`` on the array leaves only
 
@@ -235,6 +236,7 @@ def _detach[T](tree: T) -> T:
     """
     arrays, static = eqx.partition(tree, eqx.is_array)
     return eqx.combine(lax.stop_gradient(arrays), static)
+
 
 def _combined_sdf(
     field: EMTensorField, material: MaterialVolume, state: ParticleState

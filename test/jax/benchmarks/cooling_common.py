@@ -65,6 +65,7 @@ def reference_muon() -> MuonStateDz:
         q=1,
     )
 
+
 def cooling_cell_field(phase_deg: float = RF_PHASE_DEG) -> EMTensorField:
     """Coils plus the three-cell RF cavity for the demonstrator cell.
 
@@ -162,6 +163,7 @@ def make_beam(
         )
 
     return one(x, y, ct, px, py, pz)
+
 
 def write_cell_artifacts(artifacts_dir, stem, zs, track, survived, metadata):
     """Beam moments vs z (CSV + figure) and the surviving end-plane states.

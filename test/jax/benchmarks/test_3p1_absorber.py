@@ -64,6 +64,7 @@ def _arrived(status, T, xp, z, z_want, thickness):
         & (T > MIN_T_OUT)
     )
 
+
 def _absorber_metadata(absorber, thickness, momentum, n_particles) -> dict:
     mat = absorber.material
     return {
@@ -317,7 +318,7 @@ def test_benchmark_3p1_profiles(
     rms_thx = np.array([np.sqrt((thx[ok[:, j], j] ** 2).mean()) for j in range(N_S)])
 
     stem = f"benchmark_3p1_profile_{slide}_{material_key}_{T_in:g}MeV"
-    
+
     write_table_csv(
         artifacts_dir / f"{stem}.csv",
         {

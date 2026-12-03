@@ -16,10 +16,10 @@ dominated by events too rare to be drawn), so shape comparisons use tail
 fractions P(|theta_x| > k sigma_T) and a MAD-based width instead.
 """
 
+import dist_stats as ds
 import equinox as eqx
 import hepunits as u
 import jax
-import dist_stats as ds
 import jax.numpy as jnp
 import jax.random as jr
 import numpy as np
@@ -572,7 +572,10 @@ def test_moliere_screening(material):
     assert float(ml.rho) * float(ml.few_a) == pytest.approx(
         float(jk.rho) * float(jk.few_a), rel=1e-12
     )
-    var = lambda mp: mp.mean_scatters * mp.few_a**2 * (jnp.log(mp.rho) - 0.5)
+
+    def var(mp):
+        return mp.mean_scatters * mp.few_a**2 * (jnp.log(mp.rho) - 0.5)
+
     assert float(var(ml)) == pytest.approx(float(var(jk)), rel=1e-9)
     assert float(ml.mean_scatters) < float(jk.mean_scatters)
 

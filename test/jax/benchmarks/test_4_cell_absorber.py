@@ -74,10 +74,16 @@ def test_benchmark_4_cooling_cell_absorber(artifacts_dir):
         @jax.vmap
         def run(start: MuonStateDz, key) -> MuonStateDz:
             ys, _ = stochastic_solve(
-                field, absorbers, start, zs, key,
-                kick=kick, aperture=BeamPipe(radius=cc.APERTURE),
+                field,
+                absorbers,
+                start,
+                zs,
+                key,
+                kick=kick,
+                aperture=BeamPipe(radius=cc.APERTURE),
             )
             return ys
+
         return run
 
     track = make_run(cc.KICK)(beam, keys)
@@ -101,7 +107,12 @@ def test_benchmark_4_cooling_cell_absorber(artifacts_dir):
     )
 
     base = cc.write_cell_artifacts(
-        artifacts_dir, "benchmark_4_cell_absorber_no_kicks", zs, baseline, survived, metadata
+        artifacts_dir,
+        "benchmark_4_cell_absorber_no_kicks",
+        zs,
+        baseline,
+        survived,
+        metadata,
     )
     assert transmission > 0.5, f"transmission {transmission:.3f} implausibly low"
 
@@ -115,4 +126,5 @@ def test_benchmark_4_cooling_cell_absorber(artifacts_dir):
     after_first = int(np.searchsorted(z, cc.ABSORBER_HALF))
     before_second = int(np.searchsorted(z, cc.CELL_LENGTH - cc.ABSORBER_HALF)) - 1
     d1, d2 = across(0, after_first), across(before_second, -1)
-    assert d1 < 0 and d2 < 0, f"absorbers did not cool: {d1:+.3%}, {d2:+.3%}"
+    assert d1 < 0, f"first absorber did not cool: {d1:+.3%}"
+    assert d2 < 0, f"second absorber did not cool: {d2:+.3%}"

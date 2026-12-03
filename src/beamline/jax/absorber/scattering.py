@@ -141,6 +141,7 @@ _GMIX_VAR1_COEFFS = np.array([-0.001825, 0.03314, 0.8510])
 _GMIX_EPS_LOW_COEFFS = np.array([0.00069, 0.0077, 0.05283])
 _GMIX_EPS_HIGH_COEFFS = np.array([-0.00653, 0.1151, -0.01517])
 
+
 class Regime(IntEnum):
     """Which mixture model a segment uses (see module docstring)"""
 

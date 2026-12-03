@@ -179,6 +179,7 @@ class SumMaterialVolume(MaterialVolume):
     def is_stopped(self, state: ParticleState) -> SBool:
         return jnp.any(jnp.array([c.is_stopped(state) for c in self.components]))
 
+
 class StackedMaterialVolume(MaterialVolume):
     """Union of non-overlapping, identically-structured material volumes
 

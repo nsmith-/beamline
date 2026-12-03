@@ -201,7 +201,9 @@ class Material:
     @property
     def scattering_length(self) -> float:
         """Nuclear scattering length X_s [MeV/c^2/mm^2], 1/X_s = sum w_i/X_s,i"""
-        return 1.0 / sum(e.mass_fraction / e.scattering_length for e in self.composition)
+        return 1.0 / sum(
+            e.mass_fraction / e.scattering_length for e in self.composition
+        )
 
     @property
     def scattering_length_ratio(self) -> float:
@@ -348,17 +350,6 @@ class Material:
         Args:
             particle: The incident particle
             thickness: Path length through the material in this segment [mm]
-            reference_thickness: Total path length through the material of the
-                traversal this segment belongs to [mm]; defaults to ``thickness``.
-                Only used for the Highland ``theta0``: the logarithmic term of
-                PDG Eq. 34.16 makes Highland non-additive, so N segments each
-                evaluated with their own thickness add in quadrature to less than
-                one application over the whole thickness. Instead theta0 is
-                evaluated at ``reference_thickness`` and scaled by
-                ``sqrt(thickness / reference_thickness)``, so the segments
-                reproduce Highland for the full traversal regardless of how it
-                is subdivided. Energy loss and the mixture scattering model are
-                additive in thickness and do not use it.
         """
 
         beta, gamma = particle.beta(), particle.gamma()

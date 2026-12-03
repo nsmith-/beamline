@@ -89,6 +89,7 @@ ignore = [
   "T20",  # print statements in notebooks are fine
   "I001", # isort issues in notebooks are fine
 ]
+"test/dist_stats.py" = ["T20"]
 
 [tool.pytest]
 markers = [
