@@ -319,7 +319,8 @@ def test_stochastic_solve_end_to_end():
     "this 256-muon gradient estimate through stochastic_solve depends on "
     "the seed (e.g. seeds 7 and 10 give > 0), although single-segment "
     "pathwise gradients match the exact ones (see "
-    "test_single_segment_pathwise_gradient).",
+    "test_single_segment_pathwise_gradient). "
+    "See https://github.com/nsmith-/beamline/issues/27",
 )
 def test_stochastic_solve_gradient():
     """Reverse-mode gradient through stochastic_solve with the mixture kick"""
