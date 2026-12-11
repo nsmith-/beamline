@@ -18,7 +18,7 @@ from scipy.stats import median_abs_deviation
 
 
 def robust_sigma(samples) -> float:
-    """Gaussian-equivalent width, 1.4826 * MAD (median-centred)"""
+    """Gaussian-equivalent width, 1.4826 * MAD (median-centered)"""
     return float(median_abs_deviation(samples, scale="normal"))
 
 

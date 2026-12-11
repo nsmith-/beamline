@@ -279,7 +279,7 @@ def test_benchmark_3p1_profiles(
     )
     field = SimpleEMField(E0=Cartesian3.make(), B0=Cartesian3.make())
 
-    # The cylinder is centred on the origin, so depth s into the material maps
+    # The cylinder is centered on the origin, so depth s into the material maps
     # to z = s - thickness/2. Prepend the start plane for the vacuum drift in.
     s_grid = jnp.linspace(0.0, thickness, N_S)
     zs = jnp.concatenate([jnp.array([-thickness]), s_grid - thickness / 2])

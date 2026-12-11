@@ -63,7 +63,7 @@ THETA_RATIO_RANGE = (0.88, 1.02)
 
 
 def make_absorber(char_length: float = LENGTH) -> AbsorberCylinder:
-    """A SiO2 disk centred at the origin, axis along z; char_length caps the in-material step."""
+    """A SiO2 disk centered at the origin, axis along z; char_length caps the in-material step."""
     return AbsorberCylinder(
         material=MATERIALS[MATERIAL],
         radius=RADIUS,

@@ -49,7 +49,7 @@ KICK = StochasticKick(
 
 CELL_LENGTH = 800.0 * u.mm
 COIL_Z = (100.7 * u.mm, 699.3 * u.mm)  # Table 4 gives the first; second by symmetry
-RF_CENTRES = (211.4 * u.mm, 400.0 * u.mm, 588.6 * u.mm)  # 188.6 mm pitch about 400
+RF_CENTERS = (211.4 * u.mm, 400.0 * u.mm, 588.6 * u.mm)  # 188.6 mm pitch about 400
 APERTURE = 81.6 * u.mm  # beam pipe and iris radius are both this
 N_FRINGE = 3  # cells added up and downstream for correct fringe overlap
 ABSORBER_HALF = 5.0 * u.mm  # half the Table 5 thickness, one at each end
@@ -74,7 +74,7 @@ def cooling_cell_field(phase_deg: float = RF_PHASE_DEG) -> EMTensorField:
     boundaries are right (section 4).
 
     Each cavity's phase is derived from the reference particle's arrival time
-    at that cavity's own centre. This reproduces the required 180 deg adjacent
+    at that cavity's own center. This reproduces the required 180 deg adjacent
     phasing: the 188.6 mm pitch is beta*lambda/2 = 188.26 mm at beta = 0.8842,
     so consecutive phases differ by very nearly pi.
     """
@@ -110,7 +110,7 @@ def cooling_cell_field(phase_deg: float = RF_PHASE_DEG) -> EMTensorField:
             ),
         )
 
-    cavities = StackedField(fields=eqx.filter_vmap(place_cavity)(jnp.array(RF_CENTRES)))
+    cavities = StackedField(fields=eqx.filter_vmap(place_cavity)(jnp.array(RF_CENTERS)))
     return SumField([StackedField.stack(coils), cavities])
 
 
