@@ -27,7 +27,6 @@ def test_benchmark_3p2_solenoid(artifacts_dir):
     Parameters from Table 2
     """
     xpos = jnp.arange(-200.0 * u.mm, 201.0 * u.mm, 10.0 * u.mm)
-    xpos = xpos.at[xpos == 0.0].set(1e-6)
     zs = jnp.linspace(-500.0 * u.mm, 500.0 * u.mm, 100)
 
     @jax.jit
@@ -42,7 +41,6 @@ def test_benchmark_3p2_solenoid(artifacts_dir):
 
     track: MuonStateDz = jax.vmap(run, in_axes=(None, 0))(SOLENOID, xpos)
     end: MuonStateDz = jax.tree.map(lambda x: x[:, -1], track)
-    # TODO: understand why forward_mode=True fails here (when using jacfwd) at x=0.0
     grad: MuonStateDz = jax.vmap(jax.jacfwd(run), in_axes=(None, 0))(SOLENOID, xpos)
     assert track.kin.p.x.shape == (len(xpos), len(zs))
 
