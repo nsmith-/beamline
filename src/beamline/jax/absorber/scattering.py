@@ -278,6 +278,11 @@ def mixture_parameters(
     semi_eps, semi_var, semi_a, semi_b = _semi_gaussian_shape(
         jnp.clip(N, FEW_SCATTER_THRESHOLD, N_crossover), Z, rho
     )
+    # The lower clip also applies where the semi-Gaussian is rejected
+    # (semi_eps <= 0) and the Gaussian mixture is used below its fitted domain:
+    # there it takes the shape at the crossover rather than extrapolating the
+    # polynomial fits. No material in MATERIALS reaches that case for 30-400
+    # MeV/c and 1e-4 to 1e3 mm segments.
     gmix_eps, gmix_var1, gmix_var2 = _gaussian_mixture_shape_xs(
         jnp.clip(d_red, crossover, GAUSSIAN_THRESHOLD) / h, Z
     )
