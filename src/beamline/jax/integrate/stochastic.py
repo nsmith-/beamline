@@ -33,21 +33,15 @@ surplus iterations are never run.
 PRNG convention: the ``key`` is an explicit argument and is ``jr.split`` once per
 step inside the loop. Ensemble runs ``vmap`` over a batch of keys.
 
-Differentiability: there are two nested loops, each requiring its own AD
-treatment.  The inner substep loop uses ``eqx.internal.while_loop``: the default
-``kind="checkpointed"`` gives O(log n) memory for reverse-mode AD (``jax.grad``
-/ ``jax.jacrev``) via recursive checkpointing; ``kind="lax"`` supports
-forward-mode AD (``jax.jvp`` / ``jax.jacfwd``) efficiently but cannot be
-reverse-differentiated.  The RK stage loop *inside* each ``solver.step`` call is
-a separate level controlled by ``scan_kind`` on ``Dopri5``: ``None`` (the default
-checkpointed ``custom_vjp``) pairs with ``kind="checkpointed"``, and ``"lax"``
-pairs with ``kind="lax"``.  The ``forward_mode`` flag wires both together.
-Reverse is the default since scalar-loss optimization has many parameters and one
-output. Either way the reparameterized sampler makes the kicks differentiable in
-their distribution parameters (mean energy loss, etc.), so gradients flow through
-the physics, while the numerical step-size control is wrapped in
-``stop_gradient`` (a discretization choice the converged solution is, to
-tolerance, independent of).
+Differentiability: the substep loop (``eqx.internal.while_loop``) and the RK
+stage loop inside ``solver.step`` (``scan_kind`` on ``Dopri5``) must be set up
+for the same AD direction; ``forward_mode`` wires both. Reverse mode (the
+default, suited to scalar losses) checkpoints for O(log n) memory; forward mode
+uses ``lax`` loops, which cannot be reverse-differentiated. The reparameterized
+samplers make the kicks differentiable in their distribution parameters. A step
+ended by a field or material boundary ends at the crossing time, where the RHS
+is discontinuous, so step times are differentiated; only the PID's proposed
+step length is detached (a discretization choice).
 
 TODO: a lot of the body of stochastic_solve is diffrax boilerplate, try to factorize
 """
@@ -226,15 +220,8 @@ def _combined_sdf(
 ) -> SFloat:
     """Signed time to the nearest EM-field *or* material boundary
 
-    Used only for step-size control, so all three arguments are detached: the
-    SDF's ``where(disc >= 0, sqrt, inf)`` produces a NaN *tangent* under
-    forward-mode autodiff (which evaluates tangents eagerly, before the
-    ``stop_gradient`` on the controller's outputs would discard them).  This
-    applies not only to the state but also to field/material parameters (e.g.
-    a rotation angle phi inside a TransformMaterialVolume) that may carry
-    forward-mode tangents when differentiating w.r.t. scene geometry.
-
-    fix: Not detached, so that a step ended at a boundary moves with it under autodiff.
+    Not detached: a step ended on a boundary ends at the crossing time, which
+    depends on both the ray and the scene.
     """
     ray = state.ray()
     return jax.lax.min(
@@ -324,7 +311,7 @@ def stochastic_solve[T: ParticleState](
     tnext0, controller_state = controller.init(
         term, t0, t1, start_ode, initial_step, ode_args(start), solver.func, error_order
     )
-    # Step-size control is a discretization choice, not physics (see below).
+    # tnext0 may be a boundary crossing time: keep it attached
     tnext0 = jnp.minimum(tnext0, t1)
     controller_state = lax.stop_gradient(controller_state)
     solver_state = solver.init(term, t0, tnext0, start_ode, ode_args(start))
@@ -375,9 +362,8 @@ def stochastic_solve[T: ParticleState](
                 controller_state,
             )
         )
-        # Step-size control is a discretization choice, not physics: don't let
-        # gradients flow through the controller's timing decisions.
-        # Except where a step is ended by a boundary: the controller detaches the rest.
+        # Step times may be boundary crossing times: keep them attached (the
+        # controller has already detached the PID's proposed step length).
         tprev_next = jnp.minimum(tprev_next, bound)
         controller_state = lax.stop_gradient(controller_state)
 
