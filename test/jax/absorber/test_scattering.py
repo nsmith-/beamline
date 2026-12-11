@@ -407,6 +407,51 @@ def test_sum_material_volume_exit_segment():
     np.testing.assert_allclose(_two_absorber_run(stacked), de_sum, rtol=1e-9)
 
 
+@pytest.mark.parametrize("composite", ["sum", "stacked"])
+def test_composite_material_volume_gradient(composite):
+    """Gradients through drifts between the members of a composite volume are finite
+
+    Regression: outside every member the composite returned all-zero params,
+    on which the (masked) samplers produce NaN, poisoning the gradient.
+    """
+
+    def cylinder(zc):
+        return TransformMaterialVolume(
+            transform=Transform.make_translation(z=zc),
+            material=AbsorberCylinder(
+                material=MATERIALS["lithium_hydride_LiH"],
+                radius=100.0 * u.mm,
+                length=5.0 * u.mm,
+            ),
+        )
+
+    centers = jnp.array([2.5, 500.0]) * u.mm
+    if composite == "sum":
+        volume = SumMaterialVolume(components=[cylinder(z) for z in centers])
+    else:
+        volume = StackedMaterialVolume(volumes=eqx.filter_vmap(cylinder)(centers))
+    kick = StochasticKick(
+        straggling=energy_loss_kick(landau_energy_loss_sampler),
+        scattering=scattering_kick(mixture_scattering_sampler),
+    )
+    field = SimpleEMField(E0=Cartesian3.make(), B0=Cartesian3.make())
+    zs = jnp.array([-10.0, 50.0, 600.0]) * u.mm
+
+    def final_energy(pz):
+        start = MuonStateDz.make(
+            position=Cartesian4.make(z=zs[0]),
+            momentum=Cartesian3.make(x=1.0 * u.MeV, z=pz),
+            q=1,
+        )
+        ys, _ = stochastic_solve(field, volume, start, zs, jr.key(SEED), kick=kick)
+        return ys.kin.t.ct[-1]
+
+    grad = jax.grad(final_energy)(200.0 * u.MeV)
+    assert jnp.isfinite(grad)
+    # dE_out/dp_in is roughly beta_in / beta_out after a small energy loss
+    assert 0.5 < float(grad) < 1.5
+
+
 # --- artifact ----------------------------------------------------------------
 
 

@@ -152,8 +152,9 @@ class AbsorberCylinder(MaterialVolume, CylinderVolume):
 class SumMaterialVolume(MaterialVolume):
     """Union of non-overlapping material volumes (mirrors ``SumField``)
 
-    Interaction parameters come from whichever component contains the point.
-    The result is undefined if two components overlap.
+    Interaction parameters come from whichever component contains the point
+    (the first component if none does, see ``StackedMaterialVolume``). The
+    result is undefined if two components overlap.
     """
 
     components: list[MaterialVolume]
@@ -175,7 +176,7 @@ class SumMaterialVolume(MaterialVolume):
         inside = jnp.array([c.contains(point) for c in self.components])
         per = [c.interaction_params(state, thickness) for c in self.components]
         stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *per)
-        return jax.tree.map(lambda x: jnp.sum(jnp.where(inside, x, 0.0)), stacked)
+        return jax.tree.map(lambda x: x[jnp.argmax(inside)], stacked)
 
     def is_stopped(self, state: ParticleState) -> SBool:
         return jnp.any(jnp.array([c.is_stopped(state) for c in self.components]))
@@ -189,7 +190,7 @@ class StackedMaterialVolume(MaterialVolume):
     a function returning a ``TransformMaterialVolume``, or from ``stack``.
     Geometry queries are vmapped, so trace and compile cost do not grow with the
     number of members, and ``interaction_params`` is evaluated once, for the
-    member containing the particle (zero outside every member), rather than once
+    member containing the particle, rather than once
     per member as in ``SumMaterialVolume``.
     """
 
@@ -228,10 +229,12 @@ class StackedMaterialVolume(MaterialVolume):
     def interaction_params(
         self, state: ParticleState, thickness: SFloat
     ) -> InteractionParams:
+        # Outside every member this falls back to member 0 (argmax of all-False).
+        # Callers mask the result there, but it must still be a real material:
+        # all-zero params (beta, p, Z = 0) make the samplers produce NaN, which
+        # the mask hides in the values but not in their gradients.
         inside = self._inside(state.kin.p.to_cartesian3())
-        params = self._member(jnp.argmax(inside)).interaction_params(state, thickness)
-        any_inside = jnp.any(inside)
-        return jax.tree.map(lambda x: jnp.where(any_inside, x, 0.0), params)
+        return self._member(jnp.argmax(inside)).interaction_params(state, thickness)
 
     def is_stopped(self, state: ParticleState) -> SBool:
         return jnp.any(eqx.filter_vmap(lambda v: v.is_stopped(state))(self.volumes))

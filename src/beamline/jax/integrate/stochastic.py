@@ -431,8 +431,9 @@ def stochastic_solve[T: ParticleState](
         kick_applied = keep_step & (thickness > 0.0) & y.is_alive()
         thickness = jnp.where(thickness == 0.0, 1.0, thickness)
         # Evaluate the interaction parameters at whichever end of the step is
-        # inside the material (for a SumMaterialVolume, the params outside every
-        # component are zero). Lost particles are evaluated on a placeholder
+        # inside the material (outside it, composite volumes return a member's
+        # params, so the masked kick stays finite). Lost particles are evaluated
+        # on a placeholder
         # (and masked out below) so that e.g. Highland's 1/(beta p) stays
         # finite at p ~ 0.
         y_inside = jax.tree.map(lambda a, b: jnp.where(sdf1 < 0.0, a, b), y_kept, y)
