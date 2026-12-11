@@ -52,14 +52,12 @@ def test_benchmark_3p3_rf_cavity(artifacts_dir, benchmark):
     )
 
     X, CT = jnp.meshgrid(
-        # TODO: fix singularity at origin
         jnp.linspace(0.0 * u.mm, 200.0 * u.mm, 21),
         # changed from 21: Table 3 gives step 0.1/0.704 ns up to 1/0.704 ns,
         # which is 11 points. 21 was half the specified step.
         jnp.linspace(0.0 * u.mm, 1.0 / 0.704 * u.ns * u.c_light, 11),
         indexing="ij",
     )
-    X = X.at[0].set(1e-8 * u.mm)
     x, ct = X.flatten(), CT.flatten()
     starts = MuonStateDz.make(
         position=Cartesian4.make(x=x, z=-500.0 * u.mm, ct=ct),
@@ -241,7 +239,7 @@ def test_benchmark_3p3_rf_tune(artifacts_dir, forward: bool):
 
     def track_ref(field: EMTensorField) -> MuonStateDz:
         start = MuonStateDz.make(
-            position=Cartesian4.make(x=1e-8 * u.mm, z=-500.0 * u.mm),
+            position=Cartesian4.make(z=-500.0 * u.mm),
             momentum=Cartesian3.make(z=200.0 * u.MeV),
             q=1,
         )
