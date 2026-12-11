@@ -76,7 +76,6 @@ import hepunits as u
 import jax
 import jax.numpy as jnp
 import jax.random as jr
-import numpy as np
 from jax import Array
 
 from beamline.jax.absorber.material import InteractionParams
@@ -135,11 +134,11 @@ SCREENINGS: tuple[Screening, ...] = typing.get_args(Screening)
 DEFAULT_SCREENING: Screening = "moliere"
 FINE_STRUCTURE: float = 1.0 / 137.035999
 
-_SEMI_VAR_COEFFS = np.array([5.783e-4, 3.803e-2, 1.827e-1])
-_SEMI_A_COEFFS = np.array([-4.590e-5, 1.330e-3, -1.355e-2, 9.828e-2, 2.822e-1])
-_GMIX_VAR1_COEFFS = np.array([-0.001825, 0.03314, 0.8510])
-_GMIX_EPS_LOW_COEFFS = np.array([0.00069, 0.0077, 0.05283])
-_GMIX_EPS_HIGH_COEFFS = np.array([-0.00653, 0.1151, -0.01517])
+_SEMI_VAR_COEFFS = jnp.array([5.783e-4, 3.803e-2, 1.827e-1])
+_SEMI_A_COEFFS = jnp.array([-4.590e-5, 1.330e-3, -1.355e-2, 9.828e-2, 2.822e-1])
+_GMIX_VAR1_COEFFS = jnp.array([-0.001825, 0.03314, 0.8510])
+_GMIX_EPS_LOW_COEFFS = jnp.array([0.00069, 0.0077, 0.05283])
+_GMIX_EPS_HIGH_COEFFS = jnp.array([-0.00653, 0.1151, -0.01517])
 
 
 class Regime(IntEnum):

@@ -114,6 +114,9 @@ def test_benchmark_4_cooling_cell_absorber(artifacts_dir):
         survived,
         metadata,
     )
+    # The moments are only meaningful at a common reference plane
+    for m in (moments, base):
+        assert np.max(m["plane_residual_max"]) < 0.1 * u.mm
     assert transmission > 0.5, f"transmission {transmission:.3f} implausibly low"
 
     def across(i0, i1):

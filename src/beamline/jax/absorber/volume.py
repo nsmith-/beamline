@@ -28,6 +28,7 @@ from beamline.jax.geometry import (
 )
 from beamline.jax.kinematics import ParticleState
 from beamline.jax.types import SBool, SFloat, SInt
+from beamline.jax.util.stack import broadcast_scalar_leaves
 
 
 class MaterialVolume(Volume):
@@ -192,8 +193,11 @@ class StackedMaterialVolume(MaterialVolume):
     per member as in ``SumMaterialVolume``.
     """
 
-    volumes: MaterialVolume
-    """A batched material volume, with a leading axis on all array leaves"""
+    volumes: MaterialVolume = eqx.field(converter=broadcast_scalar_leaves)
+    """A batched material volume, with a leading axis on all array leaves
+
+    Python scalar leaves are broadcast to the batch size on construction.
+    """
 
     @classmethod
     def stack(cls, volumes: Sequence[MaterialVolume]) -> StackedMaterialVolume:
@@ -201,8 +205,7 @@ class StackedMaterialVolume(MaterialVolume):
         return cls(volumes=jax.tree.map(lambda *xs: jnp.stack(xs), *volumes))
 
     def _member(self, index: SInt) -> MaterialVolume:
-        arrays, static = eqx.partition(self.volumes, eqx.is_array)
-        return eqx.combine(jax.tree.map(lambda x: x[index], arrays), static)
+        return jax.tree.map(lambda x: x[index], self.volumes)
 
     def _inside(self, point: Cartesian3):
         return eqx.filter_vmap(lambda v: v.contains(point))(self.volumes)

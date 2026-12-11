@@ -20,7 +20,7 @@ from beamline.jax.integrate.propagate import diffrax_solve
 from beamline.jax.kinematics import MuonStateDz
 from beamline.jax.rfcavity.pillbox import PillboxCavity
 from beamline.jax.types import SFloat
-from beamline.jax.util.state_io import write_states_csv
+from beamline.jax.util.table_io import write_states_csv
 
 
 def test_benchmark_3p3_rf_cavity(artifacts_dir, benchmark):

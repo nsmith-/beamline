@@ -10,6 +10,7 @@ Only numpy + scipy are required.
 from __future__ import annotations
 
 import contextlib
+from typing import TypedDict
 
 import numpy as np
 from scipy.optimize import curve_fit
@@ -25,9 +26,32 @@ def _gaussian(x, amp, mu, sigma):
     return amp * np.exp(-0.5 * ((x - mu) / sigma) ** 2)
 
 
+class PeakFit(TypedDict):
+    """Result of ``gaussian_peak_fit``"""
+
+    mode: float
+    """Fitted peak position"""
+    mode_err: float
+    sigma: float
+    """Fitted Gaussian width of the peak"""
+    sigma_err: float
+    amp: float
+    """Fitted peak height [counts]"""
+    popt: np.ndarray
+    """Raw fit parameters (amp, mode, sigma), as taken by ``_gaussian``"""
+    fit_lo: float
+    """Lower edge of the final fit window"""
+    fit_hi: float
+    """Upper edge of the final fit window"""
+    centers: np.ndarray
+    """Histogram bin centers"""
+    counts: np.ndarray
+    """Histogram bin counts"""
+
+
 def gaussian_peak_fit(
     samples, bins=400, k=1.0, n_iter=4, init_window_frac=0.5, hist_range=None
-):
+) -> PeakFit:
     """Iterative Gaussian fit to the peak of a skewed distribution.
 
     Parameters
@@ -41,8 +65,7 @@ def gaussian_peak_fit(
 
     Returns
     -------
-    dict with: mode, mode_err, sigma, sigma_err, amp, popt, fit_lo, fit_hi,
-    and the histogram (centers, counts) for plotting.
+    PeakFit, including the histogram (centers, counts) for plotting.
     """
     samples = np.asarray(samples, dtype=float)
     counts, edges = np.histogram(samples, bins=bins, range=hist_range)

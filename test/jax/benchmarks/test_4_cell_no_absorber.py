@@ -67,6 +67,8 @@ def test_benchmark_4_cooling_cell_no_absorber(artifacts_dir):
         artifacts_dir, "benchmark_4_cell_no_absorber", zs, track, survived, metadata
     )
 
+    # The moments are only meaningful at a common reference plane
+    assert np.max(moments["plane_residual_max"]) < 0.1 * u.mm
     # Generator and diagnostics agree with Table 4.
     assert moments["eps_t"][0] == pytest.approx(2.5e-3 * u.mm, rel=0.05)
     assert moments["beta_t"][0] == pytest.approx(107.0 * u.mm, rel=0.05)

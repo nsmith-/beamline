@@ -27,9 +27,9 @@ from beamline.jax.integrate.stochastic import (
 from beamline.jax.kinematics import MuonStateDz
 from beamline.jax.magnet.solenoid import ThickSolenoid
 from beamline.jax.rfcavity.pillbox import PillboxCavity
+from beamline.jax.types import SFloat
 from beamline.jax.util.beam import beam_moments
-from beamline.jax.util.state_io import write_states_csv
-from beamline.jax.util.table_io import write_table_csv
+from beamline.jax.util.table_io import write_states_csv, write_table_csv
 
 SOLENOID = ThickSolenoid(
     Rin=250.0 * u.mm,
@@ -94,29 +94,24 @@ def cooling_cell_field(phase_deg: float = RF_PHASE_DEG) -> EMTensorField:
         for zc, coil in zip(COIL_Z, (coil_pos, coil_neg), strict=True)
     ]
 
-    # Cavities: left unstacked. PillboxCavity has a string field (mode), which
-    # jnp.stack cannot handle, and three inlined copies are cheap anyway.
-    cavities = []
-    for zc in RF_CENTRES:
+    def place_cavity(zc: SFloat) -> EMTensorField:
         tc = zc / (beta * u.c_light)
-        phase = -2 * u.pi * ((tc * frequency - 0.25 + phase_turns) % 1.0)
-        cavities.append(
-            TransformEMField(
-                transform=Transform.make_translation(z=zc),
-                field=PillboxCavity(
-                    length=183.6 * u.mm,
-                    frequency=frequency,
-                    E0=30.0 * u.MV / u.m,
-                    mode="TM",
-                    m=0,
-                    n=1,
-                    p=0,
-                    phase=phase,
-                ),
-            )
+        return TransformEMField(
+            transform=Transform.make_translation(z=zc),
+            field=PillboxCavity(
+                length=183.6 * u.mm,
+                frequency=frequency,
+                E0=30.0 * u.MV / u.m,
+                mode="TM",
+                m=0,
+                n=1,
+                p=0,
+                phase=-2 * u.pi * ((tc * frequency - 0.25 + phase_turns) % 1.0),
+            ),
         )
 
-    return SumField([StackedField.stack(coils), *cavities])
+    cavities = StackedField(fields=eqx.filter_vmap(place_cavity)(jnp.array(RF_CENTRES)))
+    return SumField([StackedField.stack(coils), cavities])
 
 
 def make_beam(
@@ -173,6 +168,9 @@ def write_cell_artifacts(artifacts_dir, stem, zs, track, survived, metadata):
     mass = reference_muon().mass
     moments = jax.vmap(beam_moments, in_axes=(1, None))(track, jnp.asarray(survived))
     moments = {k: np.asarray(v) for k, v in moments.items()}
+    for i, name in enumerate("xyz"):
+        moments[f"plane_normal_{name}"] = moments["plane_normal"][:, i]
+    del moments["plane_normal"]
     # benchmark note units: Tables 4 and 5 quote eps_long in eV*ms
     moments["eps_long_eV_ms"] = moments["eps_l"] * mass / u.c_light / (u.eV * u.ms)
     moments["survivors"] = np.asarray(track.is_alive()).mean(axis=0)
