@@ -187,6 +187,92 @@ def test_line_cylinder_intersection_grad():
     assert dh_dx == 0.0
 
 
+def _ray_cylinder(v):
+    """(t, h) for a unit-radius cylinder along z, ray v = [x, y, z, tx, ty, tz]"""
+    ray = Tangent(
+        p=Cartesian3.make(x=v[0], y=v[1], z=v[2]),
+        t=Cartesian3.make(x=v[3], y=v[4], z=v[5]),
+    )
+    return line_cylinder_intersection(ray, Cartesian3.make(), Cartesian3.make(z=1.0))
+
+
+NO_HIT_RAYS = {
+    "misses": [4.0, -3.0, 0.0, 0.01, 1.0, 0.3],
+    "misses_perpendicular_to_axis": [4.0, -3.0, 0.0, 0.0, 1.0, 0.0],
+    "passed": [0.2, 3.0, 0.0, 0.01, 1.0, 0.3],
+    "parallel_inside": [0.2, 0.0, 0.0, 0.0, 0.0, 1.0],
+    "parallel_outside": [4.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+}
+
+
+@pytest.mark.parametrize("case", NO_HIT_RAYS)
+def test_line_cylinder_intersection_no_hit(case):
+    """Without an intersection, (t, h) = (inf, inf) with zero (not NaN) gradient
+
+    Regression test: a ray missing the cylinder used to return t = -inf and a
+    NaN reverse-mode gradient w.r.t. the ray direction (0 * inf from the masked
+    branch), which poisons any gradient taken through the step size controller.
+    """
+    v = jnp.array(NO_HIT_RAYS[case])
+    t, h = _ray_cylinder(v)
+    assert t == jnp.inf
+    assert h == jnp.inf
+
+    def finite_part(v):
+        # as in BoundaryAwareStepSizeController._softclip_sdf: the infinite
+        # result is masked downstream, but its derivative is still propagated
+        t, h = _ray_cylinder(v)
+        return jnp.where(jnp.isfinite(t), t, 0.0) + jnp.where(jnp.isfinite(h), h, 0.0)
+
+    for jac in (jax.jacfwd, jax.jacrev):
+        np.testing.assert_array_equal(jac(finite_part)(v), 0.0)
+        for dout in jac(_ray_cylinder)(v):
+            np.testing.assert_array_equal(dout, 0.0)
+
+
+@pytest.mark.parametrize(
+    "v",
+    [
+        [0.2, -3.0, 0.5, 0.01, 1.0, 0.3],  # approaching
+        [0.2, 0.3, 0.5, 0.01, 1.0, 0.3],  # inside
+        [0.2, 0.3, 0.5, 0.7, 0.0, 0.0],  # inside, perpendicular to the axis
+    ],
+)
+def test_line_cylinder_intersection_ray_grad(v):
+    """Gradients w.r.t. the ray agree between modes and with finite differences"""
+    v = jnp.array(v)
+    t, h = _ray_cylinder(v)
+    assert jnp.isfinite(t)
+    assert jnp.isfinite(h)
+
+    def stacked(v):
+        return jnp.stack(_ray_cylinder(v))
+
+    jfwd = jax.jacfwd(stacked)(v)
+    jrev = jax.jacrev(stacked)(v)
+    np.testing.assert_allclose(jfwd, jrev, rtol=1e-12, atol=1e-12)
+    eps = 1e-6
+    fd = jnp.stack(
+        [
+            (stacked(v.at[i].add(eps)) - stacked(v.at[i].add(-eps))) / (2 * eps)
+            for i in range(v.size)
+        ],
+        axis=1,
+    )
+    np.testing.assert_allclose(jfwd, fd, rtol=1e-7, atol=1e-7)
+
+
+def test_line_cylinder_intersection_grazing():
+    """A ray tangent to the cylinder touches it, with finite gradients"""
+    v = jnp.array([1.0, -2.0, 0.0, 0.0, 1.0, 0.5])
+    t, h = _ray_cylinder(v)
+    assert t == approx(2.0)
+    assert h == approx(1.0)
+    for jac in (jax.jacfwd, jax.jacrev):
+        for dout in jac(_ray_cylinder)(v):
+            assert jnp.all(jnp.isfinite(dout))
+
+
 class ConcreteCylinderVolume(CylinderVolume):
     radius: SFloat
     length: SFloat

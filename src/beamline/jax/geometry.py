@@ -52,7 +52,8 @@ def line_cylinder_intersection(
     with an infinite cylinder defined by a point and axis. The axis magnitude is the
     cylinder radius. Will return positive time if the ray has not reached the cylinder
     or negative time if the ray is inside the cylinder. If the ray has passed the cylinder,
-    the returned time will be infinite.
+    misses it, or is parallel to its axis, the returned time and coordinate will be
+    (positive) infinite.
 
     Args:
         ray: Tangent vector representing the line (e.g. a particle trajectory)
@@ -77,33 +78,27 @@ def line_cylinder_intersection(
     r2 = a.dot(a)
     tden = axn.dot(axn)
     discriminant = axb.dot(axn) ** 2 - axn.dot(axn) * (axb.dot(axb) - r2 * r2)
-    # When tden==0 (ray parallel to axis), discriminant==0 identically, so sqrt'(0)=inf
-    # produces a NaN tangent under jax_debug_nans even though the result is masked.
-    # Substitute a safe positive value so sqrt is never evaluated at 0.
-    safe_disc = jnp.where(tden == 0.0, 1.0, discriminant)
-    sd = jnp.where(safe_disc >= 0, jnp.sqrt(jnp.abs(safe_disc)), jnp.inf)
+    # No intersection if the ray is parallel to the axis (tden == 0, where the
+    # discriminant is identically 0) or misses the cylinder (discriminant < 0).
+    # In those cases, and at grazing incidence (discriminant == 0, where
+    # sqrt'(0) = inf), substitute safe finite values *before* the arithmetic
+    # and mask only at the end: an inf or NaN in an unselected branch of a
+    # where still poisons the derivative (0 * inf) in forward and reverse mode.
+    parallel = tden == 0.0
+    safe_tden = jnp.where(parallel, 1.0, tden)
+    crosses = ~parallel & (discriminant > 0.0)
+    sd = jnp.where(crosses, jnp.sqrt(jnp.where(crosses, discriminant, 1.0)), 0.0)
     t1num = axb.dot(axn) + sd
     t2num = axb.dot(axn) - sd
-    t = jnp.where(
-        tden == 0.0,
-        jnp.inf,
-        jnp.where(
-            # t2 will be the closest if we have not reached the cylinder yet
-            t2num >= 0.0,
-            t2num,
-            jnp.where(
-                t1num >= 0.0,
-                -t1num,  # t2 < 0, t1 > 0 => inside, so take negative time
-                jnp.inf,
-            ),
-        )
-        / jnp.where(tden == 0.0, 1.0, tden),
-    )
-    # if n has zeros, then inf * 0 causes trouble, so work around it
+    # t2 <= t1. t2 will be the closest if we have not reached the cylinder yet;
+    # t2 < 0, t1 >= 0 => inside, so take negative time; t1 < 0 => passed it
+    hit = ~parallel & (discriminant >= 0.0) & (t1num >= 0.0)
+    t_hit = jnp.where(t2num >= 0.0, t2num, -t1num) / safe_tden
+    t = jnp.where(hit, t_hit, jnp.inf)
     h = jnp.where(
-        t == jnp.inf,
+        hit,
+        a.dot(jnp.where(hit, abs(t_hit), 0.0) * n - b) / jnp.sqrt(r2),
         jnp.inf,
-        a.dot(jnp.where(t == jnp.inf, 0.0, abs(t)) * n - b) / jnp.sqrt(r2),
     )
     return t, h
 
