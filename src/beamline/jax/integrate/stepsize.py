@@ -158,6 +158,9 @@ class BoundaryAwareStepSizeController[ControllerState, DT0: SFloat, Y: ParticleS
             error_order,
             inner_state,
         )
+        # Detach the controller's step length (an accuracy choice), but
+        # keep the start's derivative, otherwise the gradient blows up.
+        old_next_t1 = next_t0 + jax.lax.stop_gradient(old_next_t1 - next_t0)
         # A rejected candidate says nothing about where we are: keep the sdf
         # of the current (accepted) state, and don't flag a boundary crossing.
         sdf = jnp.where(keep_step, self.sdf(y1_candidate), last_sdf)
