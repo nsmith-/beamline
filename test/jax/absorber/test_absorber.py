@@ -63,7 +63,7 @@ THETA_RATIO_RANGE = (0.88, 1.02)
 
 
 def make_absorber(char_length: float = LENGTH) -> AbsorberCylinder:
-    """A SiO2 disk centred at the origin, axis along z; char_length caps the in-material step."""
+    """A SiO2 disk centered at the origin, axis along z; char_length caps the in-material step."""
     return AbsorberCylinder(
         material=MATERIALS[MATERIAL],
         radius=RADIUS,
@@ -176,7 +176,7 @@ def test_scattering_angle(simulation):
     # Bulk width: the median absolute deviation, scaled to equal the standard
     # deviation for a Gaussian (scale="normal" multiplies by 1/Phi^-1(3/4) =
     # 1.4826). Insensitive to the single-scattering tail Highland ignores.
-    width = sps.median_abs_deviation(simulation["theta_x"], scale="normal")
+    width = ds.robust_sigma(simulation["theta_x"])
     ratio = float(width) / simulation["theta0"]
     print(f"  bulk theta_x width / theta0(10mm) = {ratio:.4f}")  # noqa: T201
     lo, hi = THETA_RATIO_RANGE

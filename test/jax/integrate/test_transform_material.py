@@ -3,7 +3,7 @@
 Scene: a batch of 200 MeV muons travels along z through an AbsorberCylinder
 wrapped in a TransformMaterialVolume.  The volume has two design parameters:
   phi         -- y-axis rotation angle (tilts the cylinder w.r.t. the beam)
-  z_translation -- longitudinal offset of the absorber centre
+  z_translation -- longitudinal offset of the absorber center
 
 We verify that jax.grad (reverse mode) and jax.jvp (forward mode) can
 differentiate the ensemble-mean final pz w.r.t. both parameters, returning
@@ -76,7 +76,7 @@ def _make_start() -> MuonStateDz:
 
 
 def _save_grid() -> jnp.ndarray:
-    # z from -500 mm to +500 mm; the absorber (centred at z=0, +/-150 mm) sits inside
+    # z from -500 mm to +500 mm; the absorber (centered at z=0, +/-150 mm) sits inside
     return jnp.linspace(-500.0 * u.mm, 500.0 * u.mm, 6)
 
 
@@ -103,7 +103,9 @@ def _batch_pz(
             start,
             zs,
             key,
-            kick=StochasticKick(straggling=energy_loss_kick(landau_energy_loss_sampler)),
+            kick=StochasticKick(
+                straggling=energy_loss_kick(landau_energy_loss_sampler)
+            ),
             forward_mode=forward_mode,
             debug=debug,
         )
@@ -157,7 +159,7 @@ def test_tilted_absorber_gradient(phi0_deg, forward_mode, artifacts_dir):
     - length gradient is positive (more material produces more momentum loss)
     """
     phi0 = jnp.array(jnp.deg2rad(float(phi0_deg)))
-    z0 = jnp.array(0.0)  # z_translation at the nominal scene centre
+    z0 = jnp.array(0.0)  # z_translation at the nominal scene center
     length0 = DEFAULT_ABSORBER_LENGTH
     keys = jr.split(jr.key(1), N_BATCH)
 

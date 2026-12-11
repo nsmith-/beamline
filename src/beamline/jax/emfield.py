@@ -13,6 +13,7 @@ import jax.numpy as jnp
 from beamline.jax.coordinates import Cartesian3, Cartesian4, Tangent, Transform
 from beamline.jax.geometry import Volume
 from beamline.jax.types import SBool, SFloat
+from beamline.jax.util.stack import broadcast_scalar_leaves
 
 
 class EMTensorField(Volume):
@@ -144,8 +145,11 @@ class StackedField(EMTensorField):
     which makes it suitable for tiling many copies of a repeated lattice cell.
     """
 
-    fields: EMTensorField
-    """A batched field, with a leading axis on all array leaves"""
+    fields: EMTensorField = eqx.field(converter=broadcast_scalar_leaves)
+    """A batched field, with a leading axis on all array leaves
+
+    Python scalar leaves are broadcast to the batch size on construction.
+    """
 
     @classmethod
     def stack(cls, fields: Sequence[EMTensorField]) -> StackedField:
