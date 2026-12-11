@@ -26,7 +26,7 @@ def test_benchmark_3p2_solenoid(artifacts_dir):
 
     Parameters from Table 2
     """
-    xpos = jnp.arange(-195.0 * u.mm, 200.0 * u.mm, 10.0 * u.mm)
+    xpos = jnp.arange(-200.0 * u.mm, 201.0 * u.mm, 10.0 * u.mm)
     xpos = xpos.at[xpos == 0.0].set(1e-6)
     zs = jnp.linspace(-500.0 * u.mm, 500.0 * u.mm, 100)
 
@@ -246,7 +246,7 @@ def reference_benchmark_3p2_solenoid():
     solver = diffrax.Dopri8()
     stepsize = diffrax.PIDController(rtol=1e-10, atol=1e-12)
     dt0 = None
-    xpos = jnp.arange(-195.0 * u.mm, 200.0 * u.mm, 10.0 * u.mm)
+    xpos = jnp.arange(-200.0 * u.mm, 201.0 * u.mm, 10.0 * u.mm)
     zs = jnp.linspace(-500.0 * u.mm, 500.0 * u.mm, 2)
 
     def run(fieldobj: ThickSolenoid, xstart: SFloat) -> MuonStateDz:
@@ -312,7 +312,7 @@ def test_benchmark_3p2_solenoid_perf(
 
     # TODO: a separate benchmark to see the scaling with len(xpos)
     # first check: 40 to 400 points was 5x
-    xpos = jnp.arange(-195.0 * u.mm, 200.0 * u.mm, 10.0 * u.mm)
+    xpos = jnp.arange(-200.0 * u.mm, 201.0 * u.mm, 10.0 * u.mm)
     zs = jnp.linspace(-500.0 * u.mm, 500.0 * u.mm, 2)
 
     def run(fieldobj: ThickSolenoid, xstart: SFloat) -> MuonStateDz:
